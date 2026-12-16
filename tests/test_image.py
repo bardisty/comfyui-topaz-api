@@ -169,7 +169,10 @@ def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch):
     assert downloads == [0, 0, 0, 1]
     assert result.shape == (2, 8, 12, 3) and result.dtype == np.float32
     np.testing.assert_allclose(result[:, 0, 0], [[0, 128 / 255, 0], [1, 128 / 255, 0]])
-    assert "Topaz credits: 2 (estimated 2)" in report and ui["text"] == (report,)
+    assert report.splitlines() == [
+        "Standard 2", "6×4 → 12×8, 2 images", "Topaz credits: 2 (estimated 2)", "0", "1",
+    ]
+    assert ui["text"] == (report,)
     assert "test-secret" not in report
 
 

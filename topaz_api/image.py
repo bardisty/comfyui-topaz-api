@@ -414,10 +414,14 @@ class TopazImageUpscale(io.ComfyNode):
                     raise RuntimeError(f"{exc or type(exc).__name__}\n{detail}") from None
 
         reported = _reported(costs)
-        report = "\n".join([f"{name} · {batch} × {w}×{h} → {ow}×{oh}",
-                            f"Topaz credits: {reported} (estimated {estimate})",
-                            f"Reused {reused} of {batch}. Credits above include previous runs." if reused else "All jobs new.",
-                            *warnings, *ids])
+        lines = [
+            name,
+            f"{w}×{h} → {ow}×{oh}, {batch} {'image' if batch == 1 else 'images'}",
+            f"Topaz credits: {reported} (estimated {estimate})",
+        ]
+        if reused:
+            lines.append(f"Reused {reused} of {batch}. Credits above include previous runs.")
+        report = "\n".join([*lines, *warnings, *ids])
         return io.NodeOutput(torch.from_numpy(output), report, ui={"text": (report,)})
 
 

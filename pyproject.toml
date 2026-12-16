@@ -1,7 +1,7 @@
 [project]
 name = "topaz-api"
 description = "Upscale images and videos in ComfyUI with your own Topaz API key. Includes live image credit estimates, Standard 2, Wonder 4, Bloom 2, Starlight, Astra, Precision video models and frame interpolation."
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.10"
 license = "GPL-3.0-or-later"
 classifiers = ["Operating System :: OS Independent"]

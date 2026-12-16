@@ -1,23 +1,23 @@
-<p align="center"><img src="docs/images/icon.png" width="128" alt=""></p>
-
-<h1 align="center">Topaz API (own key)</h1>
+<h1 id="top" align="center"><img src="docs/images/banner.png" alt="Topaz API (own key)" width="100%"></h1>
 
 <p align="center">
+  <strong>Upscale images and video in ComfyUI with your own Topaz API key</strong><br>
   <a href="#installation">Install</a>&emsp;
   <a href="#your-api-key">API key</a>&emsp;
-  <a href="#topaz-api-video-upscale">First run</a>&emsp;
+  <a href="#topaz-api-image-upscale">Image upscale</a>&emsp;
+  <a href="#topaz-api-video-upscale">Video upscale</a>&emsp;
   <a href="#recipes">Recipes</a>&emsp;
   <a href="#models">Models</a>&emsp;
   <a href="#costs-and-limits">Costs and limits</a>
 </p>
 
-Upscale video, restore detail, or change the frame rate in ComfyUI with **your own Topaz API key**. One node sends the clip to Topaz, saves the finished video without re-encoding it, and shows a report on the canvas.
+**Image Upscale** estimates credits on the canvas before you queue and returns images to your workflow. **Video Upscale** saves the finished clip without re-encoding it. Both nodes show a report after a run.
 
 ![Load Video connected to Topaz API Video Upscale with Proteus, Auto, and 2x source selected. The node saves the video and displays a job report.](docs/images/workflow.svg)
 
 *With these settings, a 1280 × 720 clip becomes 2560 × 1440 at its original frame rate. No separate Save Video node is needed.*
 
-**Which Topaz node should I use?** ComfyUI's built-in Topaz nodes use Comfy credits. Choose **Topaz API: Video Upscale (own key)** to send jobs directly to `api.topazlabs.com`. They appear in your Topaz dashboard and bill to your Topaz account. This pack also offers Starlight 2.7, all 12 Precision models, 1440p output, and ProRes 422 HQ.
+**Which Topaz node should I use?** ComfyUI's built-in Topaz nodes use Comfy credits. Choose the nodes marked **(own key)** to send jobs directly to `api.topazlabs.com`. They appear in your Topaz dashboard and bill to your Topaz account. This pack also offers Starlight 2.7, all 12 Precision models, 1440p output, and ProRes 422 HQ.
 
 This is a community project. Topaz Labs doesn't make or support it.
 
@@ -56,7 +56,37 @@ Choose one method. If you set both, the environment variable takes priority.
 | Text file | Paste just the key into `ComfyUI/user/topaz_api_key.txt`. If you use a custom user folder, put the file next to the `default/` folder. | On the next run |
 | Environment variable | Set `TOPAZ_API_KEY` in the environment that starts ComfyUI. | After restarting ComfyUI |
 
-The node has no key field, so your key stays out of saved workflows and output metadata. [See where your key and video go](SECURITY.md#api-keys).
+Neither node has a key field, so your key stays out of saved workflows and output metadata. [See where your key and media go](SECURITY.md#api-keys).
+
+## Topaz API: Image Upscale
+
+> [!IMPORTANT]
+> **API upscales spend Topaz credits**, even with unlimited image rendering in a Topaz app. Each new image job is billed separately. [Topaz billing FAQ](https://developer.topazlabs.com/getting-started/faqs)
+
+1. Connect **Load Image** or **VAE Decode** to **Topaz API: Image Upscale (own key)** under **Topaz API → Image**.
+2. Choose a model and set `scale` from 1 to 6. The default doubles both dimensions. Use 1 for enhancement at the source size.
+3. Check the live estimate. To stop before upload if the estimated batch cost exceeds a limit, set `max_credits`. The default of 0 disables this check.
+4. Connect the `image` output to **Preview Image**, **Save Image**, or the next step in your pipeline and queue the workflow. The node returns an RGB batch in input order. It doesn't save a separate file.
+
+| Model | Controls | Output per credit | 1024 × 1024 at 4× |
+| --- | --- | ---: | ---: |
+| [Standard 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/standard-2) | Sharpen, denoise and fix compression artifacts | 24 MP | 1 credit |
+| [Wonder 4](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/wonder-4) | Automatic restoration and face recovery | 8 MP | 3 credits |
+| [Bloom 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/creative/bloom-2) | Creativity, seed and optional prompt. Leave the prompt blank for automatic guidance. | 2 MP | 9 credits |
+
+The estimate uses [Topaz's output megapixel pricing](https://developer.topazlabs.com/getting-started/model-pricing/image-models). It rounds up each image separately. The node reads dimensions from the loaded image or common workflows such as **Empty Latent Image → KSampler → VAE Decode**. When batch size is unknown, it shows credits per image. For other sources, enter the input width, height and optional batch size under **Manual**. Those values only affect the estimate and aren't saved. If a connection supplies the model or scale at runtime, the estimate waits until execution.
+
+The node checks `max_credits` against the actual input dimensions and batch count for each execution. This is an estimate for the full batch, including reused jobs. ComfyUI runs each item in a **list** separately, so each item gets its own limit. The estimate cannot guarantee a final charge. If Topaz reports a different cost, the node warns in the report and checks the remaining budget before submitting another image.
+
+### Recovering image jobs
+
+If a status check or download fails, the node retries it automatically. If the batch still stops, check the process IDs in the error or ComfyUI log against your Topaz dashboard. **If an upload was interrupted and no ID came back, check for a job before queueing again.** A second upload can cost credits even if the first result never reached ComfyUI.
+
+With the same ComfyUI process running, queue the same images in the same order with the same model settings and API key to reuse recent jobs. Changing only `max_credits` also reuses them if the batch passes the estimate check. An identical concurrent request waits for the first one. The node remembers up to 4,096 process IDs for six days in memory. Restarting ComfyUI, evicting an ID or changing the input can cause a new paid submission. Topaz keeps completed outputs for [seven days](https://developer.topazlabs.com/getting-started/faqs). If Topaz reports that a job is gone, the node forgets its ID and stops before submitting a replacement.
+
+The `report` shows each process ID, the number of reused jobs and the original credits reported by Topaz when available. If the delivered dimensions differ from the request, the node keeps the delivered pixels and reports the difference. All images in one output batch must have matching dimensions.
+
+The node accepts RGB images and uses 8-bit PNG for transfer. Output is limited to 32,000 pixels per side and 256 MP, or less if Pillow's image safety limit is lower (about 179 MP by default).
 
 ## Topaz API: Video Upscale
 
@@ -132,6 +162,12 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 
 ## Costs and limits
 
+### Image Upscale
+
+Check the [live estimate and per-model rates](#topaz-api-image-upscale) before queueing. The node requests cancellation if you stop while waiting for processing, the wait reaches three hours per image, or Topaz quotes more than the remaining credit limit. Check the ComfyUI log for confirmation. Topaz may decline cancellation or charge for work already done.
+
+### Video Upscale
+
 - **Billing.** The credit estimate appears in the report **after** the job finishes. Check your Topaz account for actual charges. Slow motion increases the number of output frames and can raise the cost.
 - **Timeout.** The node stops waiting after three hours. The job may still finish and incur charges. Check its status in the Topaz dashboard.
 - **Uploads.** The node supports single-part uploads under 500 MB. For inputs converted to MP4, the limit applies to the converted file.
@@ -139,6 +175,10 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 
 ## License
 
-Licensed under [GPL-3.0-or-later](LICENSE), the same license as ComfyUI.
+Topaz API is licensed under [GPL-3.0-or-later](LICENSE), the same license as ComfyUI.
 
-[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Report a bug](https://github.com/bardisty/comfyui-topaz-api/issues/new/choose) · [Security](SECURITY.md)
+[Changelog](CHANGELOG.md) &emsp; [Contributing](CONTRIBUTING.md) &emsp; [Report a bug](https://github.com/bardisty/comfyui-topaz-api/issues/new/choose) &emsp; [Security](SECURITY.md)
+
+<p align="center">
+  <a href="#top"><img src="docs/images/icon.png" width="48" alt="Topaz API"><br>Back to top</a>
+</p>

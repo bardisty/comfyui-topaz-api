@@ -1,6 +1,6 @@
 [project]
 name = "topaz-api"
-description = "Topaz Labs' cloud Video API in ComfyUI with your own API key, billed to your Topaz account: Starlight, Astra, the Precision models (Proteus, Rhea, Iris, Artemis, Gaia, Theia) and frame interpolation."
+description = "Upscale images and videos in ComfyUI with your own Topaz API key. Includes live image credit estimates, Standard 2, Wonder 4, Bloom 2, Starlight, Astra, Precision video models and frame interpolation."
 version = "0.1.0"
 requires-python = ">=3.10"
 license = "GPL-3.0-or-later"

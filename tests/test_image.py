@@ -1,0 +1,438 @@
+import asyncio
+import sys
+from io import BytesIO
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import aiohttp
+import numpy as np
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from PIL import Image
+
+from topaz_api import comfy_entrypoint, image
+
+
+@pytest.fixture(autouse=True)
+def isolate_jobs():
+    image._recent.clear()
+    yield
+    assert not image._active
+    image._recent.clear()
+
+
+@pytest.mark.parametrize("model,scale,cost", [
+    ("Standard 2", 4, 1), ("Wonder 4", 4, 3), ("Bloom 2", 4, 9),
+    ("Standard 2", 1, 1), ("Wonder 4", 2, 1), ("Bloom 2", 2, 3),
+])
+def test_price_rounds_up_each_image(model, scale, cost):
+    size = 1024 * scale
+    assert image.plan_batch((3, 1024, 1024, 3), model, scale, 0) == (size, size, 3 * cost)
+
+
+def test_boundaries_and_cap_before_upload(monkeypatch):
+    assert image.plan_batch((2, 2000, 3000, 3), "Standard 2", 2, 2) == (6000, 4000, 2)
+    for shape in [(1, 200, 16001, 3), (1, 9000, 9000, 3), (1, 20, 20, 4), (0, 5, 5, 3)]:
+        with pytest.raises(ValueError):
+            image.plan_batch(shape, "Standard 2", 2, 0)
+    for scale in (0, 7, True):
+        with pytest.raises(ValueError):
+            image.plan_batch((1, 512, 512, 3), "Standard 2", scale, 0)
+    with pytest.raises(ValueError, match="max_credits"):
+        image.plan_batch((1, 512, 512, 3), "Standard 2", 2, -1)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace())
+    monkeypatch.setattr(image, "api_key", lambda: pytest.fail("must check cap before API access"))
+    with pytest.raises(ValueError, match="Estimated 4 Topaz credits"):
+        asyncio.run(image.TopazImageUpscale.execute(
+            SimpleNamespace(shape=(2, 2001, 3000, 3)), {"model": "Standard 2"}, 2, 3))
+
+
+def test_generative_requests_only_send_supported_settings():
+    endpoint, fields = image.request_fields({"model": "Wonder 4", "sharpen": 1}, 3840, 2160)
+    assert endpoint == "/enhance-gen/async"
+    assert fields == {"model": "Wonder 4", "output_width": "3840", "output_height": "2160", "output_format": "png"}
+    for prompt in ("  ", " clouds "):
+        endpoint, fields = image.request_fields(
+            {"model": "Bloom 2", "prompt": prompt, "creativity": 4, "seed": 17}, 90, 120)
+        assert endpoint == "/enhance-gen/async"
+        assert fields["autoprompt"] == ("false" if prompt.strip() else "true")
+        assert fields.get("prompt") == (prompt.strip() or None)
+        assert fields["creativity"] == "4" and fields["seed"] == "17"
+
+
+def test_extension_includes_both_nodes():
+    async def run():
+        return await (await comfy_entrypoint()).get_node_list()
+
+    from topaz_api.video import TopazVideoUpscale
+    assert asyncio.run(run()) == [TopazVideoUpscale, image.TopazImageUpscale]
+
+
+def test_schema_supplies_live_estimate_settings():
+    io = image.io
+    io.Int.Input.reset_mock()
+    io.DynamicCombo.Option.reset_mock()
+    image.TopazImageUpscale.define_schema()
+    assert io.Schema.call_args.kwargs["node_id"] == "TopazAPIImageUpscale"
+    scale = next(c.kwargs for c in io.Int.Input.call_args_list if c.args[0] == "scale")
+    assert scale["extra_dict"] == {"topaz_rates": {"Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2},
+                                   "topaz_max_pixels": image.MAX_PIXELS, "topaz_max_side": 32000}
+    assert {c.args[0] for c in io.DynamicCombo.Option.call_args_list} == set(image.MP_PER_CREDIT)
+
+
+class Frame:
+    def __init__(self, pixels):
+        self.pixels = pixels
+
+    def detach(self):
+        return self
+
+    float = cpu = detach
+
+    def numpy(self):
+        return self.pixels
+
+
+class Batch:
+    shape = (2, 4, 6, 3)
+
+    def __iter__(self):
+        for color in (0, 1):
+            yield Frame(np.full(self.shape[1:], color, dtype=np.float32))
+
+
+def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch):
+    # Exercise real multipart encoding, retries, polling, PNG conversion and download
+    # with two local servers. Only the storage URL scheme check is stubbed for HTTP.
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(from_numpy=lambda a: a))
+    monkeypatch.setattr(image.io, "NodeOutput", lambda *args, **kw: (*args, kw["ui"]))
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: False)
+    monkeypatch.setattr(image, "_https", lambda url, what: url)
+    monkeypatch.setenv("TOPAZ_API_KEY", "test-secret")
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    uploads, polls, downloads = [], [], []
+
+    async def storage(request):
+        assert "X-API-Key" not in request.headers
+        i = int(request.match_info["pid"])
+        downloads.append(i)
+        if len(downloads) == 1:
+            return web.Response(status=502)
+        if len(downloads) == 2:
+            return web.Response(body=b"corrupt")
+        buf = BytesIO()
+        Image.new("RGB", (12, 8), (255 * i, 128, 0)).save(buf, format="PNG")
+        return web.Response(body=buf.getvalue(), content_type="image/png")
+
+    async def submit(request):
+        assert request.headers["X-API-Key"] == "test-secret"
+        fields = await request.post()
+        assert fields["model"] == "Standard V2"
+        assert fields["output_width"] == "12" and fields["output_height"] == "8"
+        assert fields["sharpen"] == "0.1" and fields["fix_compression"] == "0.5"
+        with Image.open(fields["image"].file) as img:
+            assert img.size == (6, 4) and img.format == "PNG"
+            uploads.append(img.getpixel((0, 0))[0])
+        if len(uploads) == 1:
+            return web.Response(status=429)
+        return web.json_response({"process_id": str(len(uploads) - 2)})
+
+    async def status(request):
+        pid = request.match_info["pid"]
+        polls.append(pid)
+        if len(polls) == 1:
+            return web.Response(status=503)
+        if len(polls) == 2:
+            return web.json_response({"status": "Processing", "progress": 42})
+        return web.json_response({"status": "Completed", "credits": 1})
+
+    async def run():
+        store = web.Application()
+        store.router.add_get("/{pid}", storage)
+        async with TestServer(store) as bucket:
+            async def download(request):
+                assert request.headers["X-API-Key"] == "test-secret"
+                url = bucket.make_url("/" + request.match_info["pid"])
+                return web.json_response({"download_url": str(url)})
+
+            app = web.Application()
+            app.router.add_post("/enhance/async", submit)
+            app.router.add_get("/status/{pid}", status)
+            app.router.add_get("/download/{pid}", download)
+            async with TestServer(app) as topaz:
+                monkeypatch.setattr(image, "API", str(topaz.make_url("/")).rstrip("/"))
+                return await image.TopazImageUpscale.execute(Batch(), {"model": "Standard 2", "sharpen": 0.1}, 2)
+
+    result, report, ui = asyncio.run(run())
+    assert uploads == [0, 0, 255] and polls == ["0", "0", "0", "1"]
+    assert downloads == [0, 0, 0, 1]
+    assert result.shape == (2, 8, 12, 3) and result.dtype == np.float32
+    np.testing.assert_allclose(result[:, 0, 0], [[0, 128 / 255, 0], [1, 128 / 255, 0]])
+    assert "Topaz credits: 2 (estimated 2)" in report and ui["text"] == (report,)
+    assert "test-secret" not in report
+
+
+def test_poll_stops_on_failure_and_interrupt(monkeypatch):
+    monkeypatch.setattr(image, "_json", AsyncMock(return_value={"status": "Failed", "message": "invalid"}))
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: False)
+    with pytest.raises(RuntimeError, match="failed: invalid"):
+        asyncio.run(image._poll(None, "abc", None, 0))
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: True)
+    monkeypatch.setattr(image.comfy.model_management, "InterruptProcessingException", InterruptedError)
+    with pytest.raises(InterruptedError, match="may still finish"):
+        asyncio.run(image._poll(None, "abc", None, 0))
+    image._json.assert_awaited_once()
+
+
+@pytest.fixture
+def mock_batch(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(from_numpy=lambda a: a))
+    monkeypatch.setattr(image.io, "NodeOutput", lambda *args, **kw: args)
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: False)
+    monkeypatch.setenv("TOPAZ_API_KEY", "test-key")
+    submit = AsyncMock(side_effect=["one", "two", "three", "four"])
+    monkeypatch.setattr(image, "_submit", submit)
+    monkeypatch.setattr(image, "_poll", AsyncMock(return_value={"status": "Completed", "credits": 1}))
+    monkeypatch.setattr(image, "_download", AsyncMock(return_value=np.zeros((9, 13, 3), dtype=np.uint8)))
+    return submit
+
+
+def run_batch(limit=0, model="Wonder 4"):
+    return asyncio.run(image.TopazImageUpscale.execute(Batch(), {"model": model}, 2, limit))
+
+
+def test_repeat_recovers_partial_batch_and_rounded_sizes_without_another_charge(mock_batch, monkeypatch):
+    data = np.zeros((9, 13, 3), dtype=np.uint8)
+    image._download.side_effect = [data, OSError("interrupted download")]
+    with pytest.raises(RuntimeError, match="image 2/2. Process IDs: one, two") as exc:
+        run_batch()
+    assert "Reported credits: 2" in str(exc.value)
+    image._download.side_effect = None
+    output, report = run_batch(2)
+    assert output.shape == (2, 9, 13, 3) and "received 13×9" in report
+    assert "Reused 2" in report
+    run_batch(3)
+    assert mock_batch.await_count == 2
+    monkeypatch.setenv("TOPAZ_API_KEY", "other-key")
+    run_batch()
+    assert mock_batch.await_count == 4
+
+
+def test_terminal_failures_can_be_replaced_without_repeating_completed_images(mock_batch):
+    image._poll.side_effect = [{"credits": 1}, image._JobFailed("failed")]
+    with pytest.raises(RuntimeError, match="failed"):
+        run_batch()
+    image._poll.side_effect = None
+    _, report = run_batch()
+    assert mock_batch.await_count == 3
+    assert "one\nthree" in report
+
+
+@pytest.mark.parametrize("pid", ["accepted", ""])
+def test_concurrent_submissions_share_only_confirmed_ids(monkeypatch, pid):
+    monkeypatch.setattr(image, "_interrupted", lambda: False)
+
+    async def second():
+        async with image._claim("key", {"model": "a"}, 0, b"data") as job:
+            return job.pid
+
+    async def run():
+        async with image._claim("key", {"model": "a"}, 0, b"data") as job:
+            other = asyncio.create_task(second())
+            await asyncio.sleep(0)
+            assert not other.done()
+            job.pid = pid
+            job.created = image.time.time()
+        if pid:
+            assert await other == pid
+        else:
+            with pytest.raises(RuntimeError, match="without a reusable ID"):
+                await other
+        for model, data in [("b", b"data"), ("a", b"different")]:
+            async with image._claim("key", {"model": model}, 0, data) as job:
+                assert not job.pid
+
+    asyncio.run(run())
+
+
+def test_cost_drift_stops_before_next_submission(mock_batch):
+    image._poll.return_value = {"credits": 2}
+    with pytest.raises(RuntimeError, match="higher costs"):
+        run_batch(2)
+    assert mock_batch.await_count == 1
+    _, report = run_batch(4)
+    assert "WARNING Image 1" in report
+    run_batch(2)
+    assert mock_batch.await_count == 2
+    assert image._credits({"credits": True}) is None
+
+
+@pytest.mark.parametrize("reason", ["interrupt", "deadline", "quote"])
+@pytest.mark.parametrize("cancel_status", [204, 409])
+def test_best_effort_cancel(monkeypatch, reason, cancel_status):
+    session = MagicMock()
+    session.delete.return_value.__aenter__.return_value.status = cancel_status
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: reason == "interrupt")
+    if reason == "deadline":
+        monkeypatch.setattr(image, "TIMEOUT_SECONDS", 0)
+    monkeypatch.setattr(image, "_json", AsyncMock(return_value={"status": "Processing", "credits": 3}))
+    job = image._Job("pid")
+    expected = image.comfy.model_management.InterruptProcessingException if reason == "interrupt" else image._StopJob
+    with pytest.raises(expected):
+        asyncio.run(image._wait(session, job, None, 0, 1))
+    session.delete.assert_called_once()
+    assert session.delete.call_args.args[0] == image.API + "/cancel/pid"
+    assert not session.delete.call_args.kwargs["allow_redirects"]
+    assert job.pid == ("" if cancel_status == 204 else "pid")
+
+
+@pytest.mark.parametrize("error", [asyncio.TimeoutError(), aiohttp.ClientConnectionError(), {"process_id": ".."}, {}])
+def test_ambiguous_post_never_retried(monkeypatch, error):
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: False)
+    session = MagicMock()
+    if isinstance(error, dict):
+        response = session.request.return_value.__aenter__.return_value
+        response.status = 200
+        response.headers = {}
+        response.text = AsyncMock(return_value="{}")
+        response.json = AsyncMock(return_value=error)
+    else:
+        session.request.side_effect = error
+    with pytest.raises(RuntimeError, match="charge twice"):
+        asyncio.run(image._submit(session, "/enhance/async", {}, b"data"))
+    session.request.assert_called_once()
+
+
+def test_download_refuses_insecure_redirect_and_omits_signature(monkeypatch):
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: False)
+    monkeypatch.setattr(image, "_json", AsyncMock(return_value={"download_url": "https://files.test/?sig=secret"}))
+    storage = MagicMock()
+    response = storage.get.return_value.__aenter__.return_value
+    response.status = 302
+    response.headers = {"Location": "http://other.test/?sig=secret"}
+    with pytest.raises(RuntimeError, match="https") as exc:
+        asyncio.run(image._download(None, storage, "one"))
+    assert "secret" not in str(exc.value)
+    storage.get.assert_called_once()
+    assert not storage.get.call_args.kwargs["allow_redirects"]
+
+
+def test_exhausted_transfer_refreshes_links_without_exposing_them(monkeypatch):
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: False)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(image, "_json", AsyncMock(return_value={"download_url": "https://test/?sig=secret"}))
+    storage = MagicMock()
+    storage.get.side_effect = aiohttp.ClientError("https://test/?sig=secret")
+    with pytest.raises(RuntimeError, match="decode Topaz one") as exc:
+        asyncio.run(image._download(None, storage, "one"))
+    assert "secret" not in str(exc.value)
+    assert image._json.await_count == storage.get.call_count == 3
+
+
+def test_prompt_scoped_stop_during_async_wait(monkeypatch):
+    run = SimpleNamespace(prompt_id="current", interrupted=False)
+    executor = SimpleNamespace(runs=[run], turn_holder=None)
+    queue = SimpleNamespace(interrupt_prompt=SimpleNamespace(__self__=executor))
+    server = SimpleNamespace(instance=SimpleNamespace(prompt_queue=queue))
+    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=server))
+    monkeypatch.setitem(sys.modules, "comfy_execution.utils", SimpleNamespace(get_executing_context=lambda: run))
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: True)
+    assert not image._interrupted()  # another prompt was stopped
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: False)
+    run.interrupted = True
+    assert image._interrupted()
+    session = MagicMock()
+    session.delete.return_value.__aenter__.return_value.status = 204
+    with pytest.raises(image.comfy.model_management.InterruptProcessingException):
+        asyncio.run(image._wait(session, image._Job("active"), None, 0, None))
+    session.delete.assert_called_once()
+
+
+def test_submit_recovers_header_before_reading_body_and_distinguishes_rejection(monkeypatch):
+    monkeypatch.setattr(image, "_interrupted", lambda: False)
+    session = MagicMock()
+    response = session.request.return_value.__aenter__.return_value
+    response.status = 200
+    response.headers = {"X-Process-ID": "known"}
+    response.text = AsyncMock(side_effect=aiohttp.ClientPayloadError())
+    assert asyncio.run(image._submit(session, "/enhance/async", {}, b"data")) == "known"
+    response.text.assert_not_called()
+    response.status = 413
+    response.text = AsyncMock(return_value="too large")
+    with pytest.raises(image.TopazHTTPError, match="413"):
+        asyncio.run(image._submit(session, "/enhance/async", {}, b"data"))
+
+
+def test_expired_id_requires_explicit_new_run(mock_batch):
+    run_batch()
+    image._poll.side_effect = image.TopazHTTPError("GET", "/status/one", 410, "gone")
+    with pytest.raises(RuntimeError, match="A new run may charge again"):
+        run_batch()
+    assert mock_batch.await_count == 2
+    image._poll.side_effect = None
+    run_batch()
+    assert mock_batch.await_count == 3
+
+
+def test_new_id_survives_initial_status_not_found(mock_batch):
+    image._poll.side_effect = image.TopazHTTPError("GET", "/status/one", 404, "not visible yet")
+    with pytest.raises(RuntimeError, match="Process IDs: one"):
+        run_batch()
+    image._poll.side_effect = None
+    _, report = run_batch()
+    assert "one\ntwo" in report
+    assert mock_batch.await_count == 2
+
+
+def test_failed_sibling_branch_prevents_next_submission(mock_batch, monkeypatch):
+    context = SimpleNamespace(prompt_id="stopped", interrupted=False)
+    executor = SimpleNamespace(runs=[context], turn_holder=None)
+    queue = SimpleNamespace(interrupt_prompt=SimpleNamespace(__self__=executor))
+    server = SimpleNamespace(instance=SimpleNamespace(prompt_queue=queue))
+    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=server))
+    monkeypatch.setitem(sys.modules, "comfy_execution.utils", SimpleNamespace(get_executing_context=lambda: context))
+
+    async def finish_first(*args):
+        executor.runs.clear()
+        return np.zeros((8, 12, 3), dtype=np.uint8)
+
+    image._download.side_effect = finish_first
+    with pytest.raises(image.comfy.model_management.InterruptProcessingException):
+        run_batch()
+    mock_batch.assert_awaited_once()
+
+
+def test_status_retries_malformed_responses_without_resubmitting(monkeypatch):
+    monkeypatch.setattr(image, "_interrupted", lambda: False)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    session = MagicMock()
+    response = session.request.return_value.__aenter__.return_value
+    response.status = 200
+    response.text = AsyncMock(return_value="nonempty")
+    response.json = AsyncMock(side_effect=[None, [], 3, {}, {"status": " "}, {"status": "Completed"}])
+    assert asyncio.run(image._poll(session, "abc", None, 0)) == {"status": "Completed"}
+    assert session.request.call_count == 6
+    assert all(call.args[0] == "GET" for call in session.request.call_args_list)
+    response.json = AsyncMock(return_value="bad")
+    with pytest.raises(RuntimeError, match="status/abc.*nonempty status"):
+        asyncio.run(image._poll(session, "abc", None, 0))
+    assert response.json.await_count == 6
+
+
+def test_stop_during_rate_limit_backoff_blocks_next_post(monkeypatch):
+    session = MagicMock()
+    response = session.request.return_value.__aenter__.return_value
+    response.status = 429
+    response.headers = {"Retry-After": "60"}
+    monkeypatch.setattr(image, "_interrupted", lambda: session.request.called)
+    with pytest.raises(image.comfy.model_management.InterruptProcessingException):
+        asyncio.run(image._submit(session, "/enhance/async", {}, b"data"))
+    session.request.assert_called_once()
+
+
+def test_partial_credit_report(mock_batch):
+    image._poll.side_effect = [{"credits": 1}, {}]
+    _, report = run_batch()
+    assert "Topaz credits: 1 (1 unknown)" in report
+    assert image._reported([None, None]) == "not reported"

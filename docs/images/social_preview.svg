@@ -16,8 +16,8 @@
       <text x="446.76" y="350.85" font-size="123.50" fill="#ffbf21">API</text>
     </g>
     <g id="description" font-weight="500" style="font-variation-settings: 'opsz' 16">
-      <text x="74.25" y="436.41" font-size="34.92">Upscale video in ComfyUI</text>
-      <text x="76.09" y="490.59" font-size="35.17">with your own Topaz key</text>
+      <text x="74.25" y="436.41" font-size="35">Upscale images and video</text>
+      <text x="74.98" y="490.59" font-size="35">in ComfyUI with your own API key</text>
     </g>
   </g>
 

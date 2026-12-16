@@ -1,0 +1,200 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+let extension, Box;
+globalThis.window = { comfyAPI: { app: { app: { registerExtension: (e) => { extension = e; } } } } };
+globalThis.HTMLElement = class {
+  style = {};
+  append() {}
+  setAttribute() {}
+  addEventListener() {}
+};
+globalThis.customElements = { define: (_, ctor) => { Box = ctor; } };
+globalThis.document = {
+  createElement: (name) => name === "topaz-credit-estimate" ? new Box() : new HTMLElement(),
+};
+const { dimensions, estimate } = await import("../web/estimate.js");
+const pricing = {
+  topaz_rates: { "Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2 },
+  topaz_max_side: 32000, topaz_max_pixels: 178956970,
+};
+
+let id = 0;
+function node(comfyClass, widgets = {}, sources = {}) {
+  return {
+    comfyClass, graph: {}, id: ++id,
+    widgets: Object.entries(widgets).map(([name, value]) => ({ name, value })),
+    inputs: Object.keys(sources).map((name) => ({ name, link: 1 })),
+    getInputNode: (index) => Object.values(sources)[index],
+  };
+}
+
+test("live estimate follows edits through sampler and decode, and checks the whole batch", () => {
+  const latent = node("EmptyLatentImage", { width: 1024, height: 1024, batch_size: 3 });
+  const sampler = node("KSampler", {}, { latent_image: latent });
+  const decoded = node("VAEDecode", {}, { samples: sampler });
+  const upscale = node("TopazAPIImageUpscale", { model: "Standard 2", scale: 4, max_credits: 8 });
+  const read = () => estimate(upscale, dimensions(decoded), pricing);
+  assert.equal(read().title, "Est. 3 credits");
+  upscale.widgets[0].value = "Wonder 4";
+  assert.equal(read().title, "Est. 9 credits · Over limit");
+  upscale.widgets[0].value = "Bloom 2";
+  assert.equal(read().title, "Est. 27 credits · Over limit");
+  upscale.widgets[1].value = 2;
+  latent.widgets[0].value = 512;
+  assert.equal(read().title, "Est. 6 credits");
+  latent.widgets[1].value = 20000;
+  assert.equal(read().title, "Output too large");
+  upscale.inputs.push({ name: "scale", link: 5 });
+  assert.equal(read().title, "Estimate unavailable");
+});
+
+test("estimate widget handles file changes, manual inputs and disconnect without serializing", () => {
+  const load = node("LoadImage", { image: "example.png" });
+  const sources = { image: load };
+  const upscale = node("TopazAPIImageUpscale", { model: "Wonder 4", scale: 2 }, sources);
+  let widget, box;
+  upscale.addDOMWidget = (_, type, el, options) => { box = el; widget = { type, options }; return widget; };
+  upscale.size = [300, 200];
+  upscale.computeSize = () => [200, 270];
+  upscale.setSize = (size) => { upscale.size = size; };
+  extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
+  extension.nodeCreated(upscale);
+  assert.equal(widget.serialize, false);
+  assert.equal(widget.options.getMinHeight() - 2 * widget.options.margin, 58);
+  assert.equal(widget.options.getMaxHeight(), widget.options.getMinHeight());
+  assert.deepEqual(upscale.size, [300, 270]);
+  const read = () => { box.refresh(); return box.heading.textContent; };
+  assert.match(read(), /Manual/);
+  load.imgs = [{ naturalWidth: 1920, naturalHeight: 1080 }];
+  assert.equal(read(), "Est. 2 credits / image");
+  load.imgs[0].naturalWidth = 1000;
+  assert.equal(read(), "Est. 1 credit / image");
+  sources.image = node("Unknown");
+  assert.match(read(), /Manual/);
+  box.fields.forEach((f, i) => { f.valueAsNumber = [2000, 1000, 4][i]; });
+  assert.equal(read(), "Manual · Est. 4 credits");
+  assert.match(box.title, /4000 × 2000 px/);
+  box.fields[2].validity = { badInput: true };
+  assert.match(read(), /whole numbers/);
+  box.fields[2].validity.badInput = false;
+  assert.equal(read(), "Manual · Est. 4 credits");
+  box.fields[0].value = "512.5";
+  box.fields[0].valueAsNumber = 512.5;
+  assert.match(read(), /whole numbers/);
+  sources.image = null;
+  upscale.inputs[0].link = null;
+  assert.equal(read(), "1 credit per 8 output MP");
+  assert.equal(box.manual.style.display, "none");
+});
+
+test("cycles and runtime dimensions do not produce a stale quote", () => {
+  const links = { image: null };
+  const invert = node("ImageInvert", {}, links);
+  links.image = invert;
+  assert.equal(dimensions(invert), null);
+  const source = node("EmptyImage", { width: 100, height: 100, batch_size: 2 }, { width: node("Unknown") });
+  const upscale = node("TopazAPIImageUpscale", { model: "Standard 2", scale: 2 });
+  assert.equal(estimate(upscale, dimensions(source), pricing).title, "1 credit per 24 output MP");
+});
+
+test("Nodes 2.0 reads local image dimensions once per selection and ignores late results", (t) => {
+  const images = [];
+  window.comfyAPI.api = { api: { apiURL: (path) => "/api" + path } };
+  globalThis.Image = class {
+    constructor() { images.push(this); }
+  };
+  t.after(() => { delete globalThis.Image; delete window.comfyAPI.api; });
+  const load = node("LoadImage", { image: "folder/a b.png [output]" });
+  assert.equal(dimensions(load), null);
+  assert.equal(dimensions(load), null);
+  assert.equal(images.length, 1);
+  assert.equal(images[0].src, "/api/view?type=output&filename=a+b.png&subfolder=folder");
+  load.widgets[0].value = "other.png";
+  assert.equal(dimensions(load), null);
+  Object.assign(images[1], { naturalWidth: 640, naturalHeight: 480 }).onload();
+  Object.assign(images[0], { naturalWidth: 2048, naturalHeight: 2048 }).onload();
+  assert.deepEqual(dimensions(load), { w: 640, h: 480 });
+  load.isUploading = true;
+  assert.equal(dimensions(load), null);
+  assert.equal(images.length, 2);
+  load.isUploading = false;
+  assert.equal(dimensions(load), null);
+  assert.equal(images.length, 3);
+  assert.match(images[2].src, /&t=/);
+  images[2].onerror();
+  t.mock.method(Date, "now", () => Number.MAX_SAFE_INTEGER);
+  assert.equal(dimensions(load), null);
+  assert.equal(images.length, 4);
+  Object.assign(images[3], { naturalWidth: 2048, naturalHeight: 1536 }).onload();
+  assert.deepEqual(dimensions(load), { w: 2048, h: 1536 });
+});
+
+test("subgraph inputs offer manual estimates unless scale or model is linked", (t) => {
+  const app = window.comfyAPI.app.app;
+  app.extensionManager = { setting: { get: () => true } };
+  t.after(() => { delete app.extensionManager; });
+  const upscale = node("TopazAPIImageUpscale", { model: "Bloom 2", scale: 2 }, { image: null });
+  upscale.isInputConnected = (i) => i >= 0;
+  let box;
+  upscale.addDOMWidget = (_, type, el, options) => {
+    box = el;
+    assert.equal(options.getMaxHeight(), 58);
+    return { type };
+  };
+  extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
+  extension.nodeCreated(upscale);
+  box.refresh();
+  assert.equal(box.manual.style.display, "flex");
+  for (const name of ["model", "scale"]) {
+    upscale.inputs[1] = { name, get link() { throw Error("deprecated"); } };
+    box.refresh();
+    assert.equal(box.manual.style.display, "none");
+    assert.equal(box.detail.hidden, false);
+    assert.match(box.detail.textContent, /runtime/);
+  }
+});
+
+test("manual prices reject invalid dimensions and out-of-range scale", () => {
+  const upscale = node("TopazAPIImageUpscale", { model: "Bloom 2", scale: 2 });
+  assert.doesNotMatch(estimate(upscale, { w: 0.5, h: 512 }, pricing).title, /Est\./);
+  upscale.widgets[1].value = 7;
+  assert.equal(estimate(upscale, { w: 512, h: 512 }, pricing).unavailable, true);
+});
+
+test("chained estimates require valid source dimensions and integer scales", () => {
+  const source = node("EmptyImage", { width: 1000, height: 500, batch_size: 2 });
+  const first = node("TopazAPIImageUpscale", { scale: 2 }, { image: source });
+  assert.deepEqual(dimensions(first), { w: 2000, h: 1000, batch: 2 });
+  for (const scale of [0.5, 7, 0, undefined]) {
+    first.widgets[0].value = scale;
+    assert.equal(dimensions(first), null);
+  }
+  first.widgets[0].value = 2;
+  source.widgets[0].value = 10.5;
+  assert.equal(dimensions(first), null);
+});
+
+test("indirect image loads show progress and stop retrying a missing file", (t) => {
+  const images = [];
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  window.comfyAPI.api = { api: { apiURL: (path) => path } };
+  globalThis.Image = class { constructor() { images.push(this); } };
+  t.after(() => { delete globalThis.Image; delete window.comfyAPI.api; });
+  const load = node("LoadImage", { image: "missing.tiff" });
+  const middle = node("ImageInvert", {}, { image: load });
+  const upscale = node("TopazAPIImageUpscale", { model: "Wonder 4", scale: 2 }, { image: middle });
+  extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
+  const box = new Box();
+  box.init(upscale);
+  box.refresh();
+  assert.equal(box.heading.textContent, "Reading image size…");
+  for (let i = 0; i < 3; i++) {
+    images[i].onerror();
+    now += 6000;
+    box.refresh();
+  }
+  assert.equal(images.length, 3);
+  assert.equal(box.manual.style.display, "flex");
+});

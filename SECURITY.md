@@ -6,9 +6,11 @@ If you find a security issue in Topaz API, please report it privately through Gi
 
 ## API keys
 
-**Topaz API: Video Upscale** reads your Topaz API key from the `TOPAZ_API_KEY` environment variable or `<ComfyUI user dir>/topaz_api_key.txt`. It never stores keys in node widgets, saved workflows, or output metadata.
+**Image Upscale** and **Video Upscale** read your Topaz API key from the `TOPAZ_API_KEY` environment variable or `<ComfyUI user dir>/topaz_api_key.txt`. Neither stores keys in node widgets, saved workflows, or output metadata.
 
 - The key goes only to `api.topazlabs.com`, in the `X-API-Key` header. The node doesn't follow redirects on those requests, so a redirect can't send the key to another host.
+- The live image estimate runs locally. When you run Image Upscale, the node uploads each image as a PNG and sends your model settings and any Bloom prompt to Topaz. It downloads results over HTTPS using a separate session without your API key.
+- For recovery, Image Upscale keeps recent process IDs, timestamps and fingerprints of requests in memory. Fingerprints include a hash of the API key so different keys cannot reuse each other's jobs. The recovery cache stores no raw key, images, prompts or download URLs. Process IDs appear in reports and logs.
 - Video goes up to, and comes back from, the presigned URLs Topaz returns for each job. These requests carry no key, and the node accepts only https URLs for them. The upload doesn't follow redirects either, so your video goes only to the host Topaz named.
 - Error messages leave out the presigned URLs, which work as short-lived credentials.
 

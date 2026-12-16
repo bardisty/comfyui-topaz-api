@@ -46,6 +46,7 @@ class _ComfyExtension:
 comfy = _stub("comfy")
 for sub in ("model_management", "utils"):
     setattr(comfy, sub, _stub("comfy." + sub))
+comfy.model_management.InterruptProcessingException = type("InterruptProcessingException", (BaseException,), {})
 _stub("folder_paths")
 _stub("comfy_api")
 _stub("comfy_api.latest", ComfyExtension=_ComfyExtension, io=_stub("comfy_api.latest.io", ComfyNode=_ComfyNode))

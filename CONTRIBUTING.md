@@ -4,7 +4,7 @@ Bug reports, fixes, and improvements are welcome. If you plan a larger change, o
 
 ## Local setup
 
-Unit tests run without a ComfyUI install (`tests/conftest.py` stubs the ComfyUI modules) and without a Topaz API key. The redirect test starts two local servers; nothing calls Topaz.
+Unit tests run without a ComfyUI install (`tests/conftest.py` stubs the ComfyUI modules) and without a Topaz API key. The redirect and image tests use local servers. Nothing calls Topaz.
 
 ```bash
 python -m venv .venv
@@ -27,6 +27,9 @@ ruff check --select F,E9 __init__.py topaz_api tests .github/scripts
 
 # Frontend ES module syntax
 for f in web/*.js; do cp "$f" "/tmp/$(basename "$f" .js).mjs" && node --check "/tmp/$(basename "$f" .js).mjs"; done
+
+# Live estimate behavior (Node 22.12+)
+node --test tests/estimate.test.mjs
 ```
 
 ## Node ids

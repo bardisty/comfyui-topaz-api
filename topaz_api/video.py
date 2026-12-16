@@ -15,7 +15,6 @@ import os
 import shutil
 import tempfile
 import time
-from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -24,9 +23,9 @@ import comfy.utils
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
+from .client import _https, _json, api_key
+
 API = "https://api.topazlabs.com/video"
-KEY_ENV = "TOPAZ_API_KEY"
-KEY_FILE = "topaz_api_key.txt"
 POLL_SECONDS = 10
 TIMEOUT_SECONDS = 3 * 3600
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
@@ -201,45 +200,6 @@ def target_size(width, height, resolution):
             if h > long_cap:
                 h, w = long_cap, long_cap * ratio
     return int(round(w / 4)) * 4, int(round(h / 4)) * 4  # Topaz rounds output sizes to multiples of 4
-
-
-def api_key():
-    key = os.environ.get(KEY_ENV, "").strip()
-    if not key:
-        path = os.path.join(folder_paths.get_user_directory(), KEY_FILE)
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8") as f:
-                key = f.read().strip()
-    if not key:
-        raise RuntimeError("No Topaz API key: set the %s environment variable (then restart ComfyUI) or put the key in %s"
-                           % (KEY_ENV, os.path.join(folder_paths.get_user_directory(), KEY_FILE)))
-    return key
-
-
-async def _json(session, method, url, **kwargs):
-    # A redirect is an error, not followed: on a redirect to another host aiohttp drops only the Authorization and
-    # Cookie headers, so the session's X-API-Key would go to whatever host the redirect named.
-    for attempt in range(6):
-        async with session.request(method, url, allow_redirects=False, **kwargs) as r:
-            if r.status == 429 and attempt < 5:  # rate limited: back off and retry
-                await asyncio.sleep(2 ** attempt)
-                continue
-            if 300 <= r.status < 400:
-                raise RuntimeError("Topaz %s %s answered with a redirect (%d); the node doesn't follow redirects "
-                                   "with your API key" % (method, url.replace(API, ""), r.status))
-            text = await r.text()
-            if r.status >= 400:
-                raise RuntimeError("Topaz %s %s failed (%d): %s" % (method, url.replace(API, ""), r.status, text[:1500]))
-            return await r.json(content_type=None) if text else {}
-
-
-def _https(url, what):
-    """The presigned upload or download URL Topaz handed back, refused unless it is https with a host. The URL itself is
-    a short-lived credential, so errors leave it out."""
-    parts = urlsplit(url) if isinstance(url, str) else None
-    if parts is None or parts.scheme.lower() != "https" or not parts.hostname:
-        raise RuntimeError("Topaz gave a %s URL that isn't https; the node won't use it" % what)
-    return url
 
 
 def build_request(video_meta, filters, resolution, encoder, compression):

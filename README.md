@@ -85,10 +85,6 @@ The node outputs the upscaled **video** and a **report**: the filters sent, the 
 - Uploads must be a single part, which means files under 500 MB.
 - The node checks the limits it knows about before it contacts Topaz: Starlight 2.7's and H.264's 4096 px per side, and Astra 2's frame counts. A job over a limit stops with an error before anything is uploaded.
 
-## Coming from FilmComp
-
-FilmComp 0.7.0 and earlier included this node as **FilmComp: Topaz Video Upscale (own API key)**. It now lives here. Replace it in saved workflows with **Topaz API: Video Upscale**: the inputs and the key setup are the same.
-
 ## License
 
 GPL-3.0-or-later, the same license as ComfyUI. See [LICENSE](LICENSE).

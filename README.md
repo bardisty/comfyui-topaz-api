@@ -1,4 +1,6 @@
-# Topaz API (own key)
+<p align="center"><img src="docs/images/icon.png" width="128" alt=""></p>
+
+<h1 align="center">Topaz API (own key)</h1>
 
 ComfyUI nodes for Topaz Labs' cloud API, called with your own Topaz API key and billed to your Topaz account. The first node, **Topaz API: Video Upscale**, upscales and restores video with Starlight, Astra and Topaz's Precision models, with optional frame interpolation.
 

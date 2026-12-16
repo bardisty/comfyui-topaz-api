@@ -1,4 +1,5 @@
 # kept in git, but left out of the registry package
+docs/images/
 .github/
 tests/
 requirements-dev.txt

@@ -14,4 +14,6 @@ Issues = "https://github.com/bardisty/comfyui-topaz-api/issues"
 [tool.comfy]
 PublisherId = "bardisty"
 DisplayName = "Topaz API (own key)"
+Icon = "https://raw.githubusercontent.com/bardisty/comfyui-topaz-api/main/docs/images/icon.png"
+Banner = "https://raw.githubusercontent.com/bardisty/comfyui-topaz-api/main/docs/images/banner.png"
 "requires-comfyui" = ">=0.47.4"

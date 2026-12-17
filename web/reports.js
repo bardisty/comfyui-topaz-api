@@ -1,14 +1,13 @@
-// Every Topaz API node shows its report after a run (models, sizes, Topaz's credit estimate, the request id) in a
-// read-only box at the bottom of the node, sized to the text, so it can be read without wiring a Preview Any node.
+// The report shows on the node itself, so it can be read without wiring a Preview Any node.
 const { app } = window.comfyAPI.app;
 
 const WIDGET = "report";
-const LINE = 15; // px per line at the box's font size
-const PAD = 12; // the box's vertical padding
-const MAX = 24 * LINE + PAD; // longer reports scroll inside the box
-const boxes = new WeakMap(); // node -> { box, text, height }
+const LINE = 15;
+const PAD = 12;
+const MAX = 24 * LINE + PAD;
+const boxes = new WeakMap();
 
-// before the first layout: lines, with wrapping estimated from the node width (monospace, ~6.6 px per character)
+// Nothing is laid out yet, so estimate wrapping from the node width (~6.6 px per monospace character).
 function estimate(node, text) {
   const perLine = Math.max(Math.floor((node.size[0] - 40) / 6.6), 20);
   const lines = text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / perLine)), 0);

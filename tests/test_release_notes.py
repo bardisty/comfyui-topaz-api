@@ -1,5 +1,3 @@
-"""Tests for .github/scripts/release_notes.py, which turns CHANGELOG.md into GitHub release notes."""
-
 import importlib.util
 from pathlib import Path
 

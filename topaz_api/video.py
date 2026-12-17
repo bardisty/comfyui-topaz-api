@@ -1,13 +1,3 @@
-"""Topaz Labs video enhancement with your own Topaz API key (api.topazlabs.com), not through Comfy's proxy.
-
-Flow (developer.topazlabs.com Video API): POST /video/ -> PATCH /{id}/accept (upload URL) -> PUT the mp4 ->
-PATCH /{id}/complete-upload -> GET /{id}/status until complete -> download.
-
-Each model only receives the filter fields its page in Topaz's docs lists. The key is read from the TOPAZ_API_KEY
-environment variable, else from <ComfyUI user dir>/topaz_api_key.txt; it is never a widget, so it never ends up in
-saved workflows or in the metadata of saved files.
-"""
-
 import asyncio
 import logging
 import math
@@ -30,7 +20,6 @@ POLL_SECONDS = 10
 TIMEOUT_SECONDS = 3 * 3600
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
 
-# kind sets which parameters a model sends (see build_filters); plain models send none
 GENERATIVE = [
     ("Starlight 2.7", "sl-2.7", "sharpness_int"),
     ("Starlight Precise 2.6", "slp-2.6", "sharpness"),
@@ -58,10 +47,9 @@ MODEL_IDS = {name: mid for name, mid, _ in GENERATIVE} | {name: mid for name, mi
 MODEL_NAMES = {mid: name for name, mid in MODEL_IDS.items()}
 MODEL_KIND = {name: kind for name, _, kind in GENERATIVE} | {name: "precision" for name, _ in PRECISION}
 NO_UPSCALE = "None (interpolation only)"
-# models whose docs cap the output size; Topaz rejects larger outputs only after the upload
+# Topaz rejects outputs above a model's documented cap only after the upload, so check before it.
 MODEL_MAX_SIDE = {"sl-2.7": 4096}
 
-# shared Precision tuning: (field, ui name, min, max, step, tooltip)
 PRECISION_FIELDS = [
     ("details", "details", -1.0, 1.0, 0.01, "Detail reconstruction."),
     ("compression", "compression", -1.0, 1.0, 0.01, "Compression artifact recovery."),
@@ -79,11 +67,9 @@ INTERPOLATION = {"Apollo": "apo-8", "Apollo Fast": "apf-2", "Chronos": "chr-2", 
 GENERATIVE_INTERPOLATION = {"apo-8", "chr-2"}
 GENERATIVE_IDS = {mid for _, mid, _ in GENERATIVE}
 
-# target short edge and the long-edge cap of the matching 16:9 frame; or a factor of the source size
 RESOLUTIONS = {"4K (2160p)": (2160, 3840), "1440p": (1440, 2560), "1080p": (1080, 1920), "2x source": 2.0,
                "source size": 1.0}
 
-# (videoEncoder, videoProfile, container)
 ENCODERS = {
     "H265 10-bit": ("H265", "Main10", "mp4"),
     "H265 8-bit": ("H265", "Main", "mp4"),
@@ -149,7 +135,7 @@ def _interpolation_options():
 
 
 def build_filters(model, interpolation):
-    """Widget values -> the Topaz filters list, sending only the fields each model's docs list."""
+    # Send only the fields each model's page in Topaz's docs lists.
     filters = []
     name = model["model"]
     if name != NO_UPSCALE:

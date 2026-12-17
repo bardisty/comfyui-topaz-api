@@ -1,7 +1,5 @@
 # Test dependencies. The pack itself needs nothing beyond ComfyUI, and tests don't need ComfyUI (tests/conftest.py
 # stubs it).
-#   python -m venv .venv && .venv/Scripts/python -m pip install -r requirements-dev.txt
-#   .venv/Scripts/python -m pytest tests                          (--hypothesis-profile=ci searches harder)
 pytest
 hypothesis
 aiohttp  # ComfyUI ships it; the nodes import it

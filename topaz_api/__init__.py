@@ -1,4 +1,3 @@
-"""Topaz API: ComfyUI nodes for Topaz Labs' cloud API, called with your own Topaz API key."""
 from comfy_api.latest import ComfyExtension
 
 

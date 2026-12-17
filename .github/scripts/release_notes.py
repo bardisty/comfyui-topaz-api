@@ -40,7 +40,7 @@ FULL_CHANGELOG = re.compile(r"^\*\*Full Changelog\*\*")
 
 
 class Section(NamedTuple):
-    title: str  # the words after the version in its heading, or ""
+    title: str
     body: str
 
 
@@ -66,7 +66,6 @@ def fenced(lines: list[str]) -> list[bool]:
 
 
 def find_section(changelog: str, version: str) -> Section | None:
-    """Return the section under "## <version>", up to the next "#" or "##" heading outside a code fence."""
     lines = changelog.replace("\r\n", "\n").split("\n")
     inside = fenced(lines)
     for i, line in enumerate(lines):
@@ -82,7 +81,6 @@ def find_section(changelog: str, version: str) -> Section | None:
 
 
 def problems(section: Section | None, version: str) -> list[str]:
-    """What keeps the section from being published as release notes; empty when it's fine."""
     if section is None:
         return [f"CHANGELOG.md has no section for {version}. Add one headed \"## {version}: <a few words>\"."]
     # A heading inside a code fence is an example, not the section's own heading
@@ -102,7 +100,6 @@ def problems(section: Section | None, version: str) -> list[str]:
 
 
 def fold_generated(generated: str) -> str:
-    """GitHub's generated notes, with the PR list folded in a <details> block and the compare link after it."""
     lines = generated.replace("\r\n", "\n").strip().split("\n")
     compare = [line for line in lines if FULL_CHANGELOG.match(line)]
     rest = [line for line in lines if not FULL_CHANGELOG.match(line) and not GENERATED_HEADING.match(line)]

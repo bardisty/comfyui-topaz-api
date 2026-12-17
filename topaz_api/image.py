@@ -1,4 +1,3 @@
-"""Topaz Image API. Each image in a ComfyUI batch is a separate paid request."""
 import asyncio
 import hashlib
 import json
@@ -26,7 +25,6 @@ API = "https://api.topazlabs.com/image/v1"
 # Allow for queueing in addition to Topaz's processing limits (up to ~90 minutes).
 TIMEOUT_SECONDS = 3 * 3600
 # Per-model rates from developer.topazlabs.com/image-models/upscaling-and-enhancement.
-# Send the same table to the frontend in the input schema.
 MP_PER_CREDIT = {"Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2}
 MAX_SIDE = 32_000
 # Pillow refuses to open images above twice its decompression bomb warning threshold.

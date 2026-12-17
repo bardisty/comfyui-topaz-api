@@ -1,4 +1,3 @@
-"""Key handling and HTTP safeguards shared by the Topaz nodes."""
 import asyncio
 import json
 import os
@@ -11,6 +10,7 @@ KEY_ENV = "TOPAZ_API_KEY"
 KEY_FILE = "topaz_api_key.txt"
 
 
+# Never a widget, so the key can't end up in saved workflows or in the metadata of saved files.
 def api_key():
     key = os.environ.get(KEY_ENV, "").strip()
     if not key:
@@ -77,8 +77,7 @@ async def _json(session, method, url, *, data_factory=None, retry_get=False, req
 
 
 def _https(url, what):
-    """The presigned upload or download URL Topaz handed back, refused unless it is https with a host. The URL itself is
-    a short-lived credential, so errors leave it out."""
+    # A presigned URL is a short-lived credential, so errors leave it out.
     parts = urlsplit(url) if isinstance(url, str) else None
     if parts is None or parts.scheme.lower() != "https" or not parts.hostname:
         raise RuntimeError("Topaz gave a %s URL that isn't https; the node won't use it" % what)

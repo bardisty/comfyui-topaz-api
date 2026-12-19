@@ -118,8 +118,8 @@ function positive(n) {
   return Number.isSafeInteger(n) && n > 0;
 }
 
-export function estimate(node, source, config) {
-  const rate = config.topaz_rates[value(node, "model")];
+export function estimate(node, source, config, model = value(node, "model")) {
+  const rate = config.topaz_rates[model];
   const scale = value(node, "scale");
   if (!positive(rate) || !positive(scale) || scale > (config.max ?? 6)) {
     return { title: "Estimate unavailable", detail: "Model or scale set at runtime", unavailable: true };
@@ -192,7 +192,7 @@ class CreditEstimate extends HTMLElement {
   refresh() {
     const upstream = input(this.node, "image");
     const visited = new Set();
-    const source = dimensions(upstream, visited);
+    let source = dimensions(upstream, visited);
     let result = estimate(this.node, source, pricing);
     const linked = connected(this.node, "image");
     const loading = Array.from(visited).some((node) => {
@@ -217,11 +217,14 @@ class CreditEstimate extends HTMLElement {
       if (this.fields.some((f) => f.validity?.badInput || (f.value && !positive(f.valueAsNumber)))) {
         result = { title: "Use whole numbers ≥ 1", detail: "Invalid input", warn: true };
       } else if (positive(w) && positive(h)) {
-        result = estimate(this.node, { w, h, batch }, pricing);
+        source = { w, h, batch };
+        result = estimate(this.node, source, pricing);
       } else {
         result.detail = "Enter source width, height and optional batch size.";
       }
     }
+    this.quotedSource = source;
+    this.manualQuote = manual && positive(source?.w) && positive(source?.h);
     const { title, detail, warn } = result;
     const heading = manual ? "Manual · " + title : title;
     if (this.heading.textContent === heading && this.detail.textContent === detail) return;
@@ -248,6 +251,16 @@ app.registerExtension({
       serialize: false, hideOnZoom: false, margin, getMinHeight: slotHeight, getMaxHeight: slotHeight,
     });
     widget.serialize = false;
+    // The model guide compares the same dimensions, including manual entries.
+    widget.modelCosts = () => {
+      box.refresh();
+      const costs = {};
+      for (const model of Object.keys(pricing.topaz_rates)) {
+        const quote = estimate(node, box.quotedSource, pricing, model);
+        costs[model] = (box.manualQuote ? "Manual · " : "") + quote.title;
+      }
+      return costs;
+    };
     if (!vueNodes()) {
       const [width, height] = node.computeSize();
       node.setSize([Math.max(260, node.size[0], width), Math.max(node.size[1], height)]);

@@ -155,6 +155,31 @@ test("subgraph inputs offer manual estimates unless scale or model is linked", (
   }
 });
 
+test("guide prices use current scale, limit and manual batch without changing the live estimate", () => {
+  const upscale = node("TopazAPIImageUpscale", { model: "Standard 2", scale: 2, max_credits: 5 }, { image: null });
+  Object.assign(upscale, { size: [300, 300], computeSize: () => [300, 300], setSize() {} });
+  let box;
+  const widget = {};
+  upscale.addDOMWidget = (_, type, el) => {
+    box = el;
+    return widget;
+  };
+  extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
+  extension.nodeCreated(upscale);
+  assert.equal(widget.modelCosts()["Wonder 4"], "1 credit per 8 output MP");
+  box.fields.forEach((field, i) => { field.valueAsNumber = [1024, 1024, 2][i]; });
+  upscale.widgets[1].value = 4;
+  assert.deepEqual(widget.modelCosts(), {
+    "Standard 2": "Manual · Est. 2 credits",
+    "Wonder 4": "Manual · Est. 6 credits · Over limit",
+    "Bloom 2": "Manual · Est. 18 credits · Over limit",
+  });
+  assert.equal(box.heading.textContent, "Manual · Est. 2 credits");
+  assert.equal(upscale.widgets[0].value, "Standard 2");
+  upscale.inputs.push({ name: "scale", link: 7 });
+  assert.equal(widget.modelCosts()["Wonder 4"], "Estimate unavailable");
+});
+
 test("manual prices reject invalid dimensions and out-of-range scale", () => {
   const upscale = node("TopazAPIImageUpscale", { model: "Bloom 2", scale: 2 });
   assert.doesNotMatch(estimate(upscale, { w: 0.5, h: 512 }, pricing).title, /Est\./);

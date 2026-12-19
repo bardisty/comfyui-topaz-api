@@ -28,7 +28,7 @@ ruff check --select F,E9 __init__.py topaz_api tests .github/scripts
 # Frontend ES module syntax
 for f in web/*.js; do cp "$f" "/tmp/$(basename "$f" .js).mjs" && node --check "/tmp/$(basename "$f" .js).mjs"; done
 
-# Live estimate behavior (Node 22.12+)
+# Frontend behavior (Node 22.12+)
 node --test tests/*.test.mjs
 ```
 

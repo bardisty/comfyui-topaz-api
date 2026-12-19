@@ -47,6 +47,20 @@ def _interrupted():
     return comfy.model_management.processing_interrupted()
 
 
+async def _interruptible(operation, check):
+    """Keep Stop responsive during network calls and retry backoff."""
+    task = asyncio.create_task(operation)
+    try:
+        while not task.done():
+            check()
+            await asyncio.wait({task}, timeout=1)
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 class TopazHTTPError(RuntimeError):
     def __init__(self, method, path, status, text):
         self.status = status

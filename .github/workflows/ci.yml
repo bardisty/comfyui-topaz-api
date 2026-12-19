@@ -40,7 +40,7 @@ jobs:
         run: |
           for f in web/*.js; do cp "$f" "$RUNNER_TEMP/$(basename "$f" .js).mjs"; node --check "$RUNNER_TEMP/$(basename "$f" .js).mjs"; done
 
-      - name: Image and video credit estimates
+      - name: Frontend behavior
         run: node --test tests/*.test.mjs
 
       - name: Install

@@ -4,21 +4,18 @@ import math
 import os
 import shutil
 import tempfile
-import time
 
 import aiohttp
 
 import comfy.model_management
-import comfy.utils
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from .client import _https, _interrupted, _json, api_key
+from . import video_jobs
+from .client import TopazHTTPError, _https, _interrupted, _json, api_key
 
 API = "https://api.topazlabs.com/video"
 BALANCE_API = "https://api.topazlabs.com/account/v1/credits/balance"
-POLL_SECONDS = 10
-TIMEOUT_SECONDS = 3 * 3600
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
 
 GENERATIVE = [
@@ -296,6 +293,44 @@ async def estimate_report(session, body, max_credits):
     return "\n".join(lines)
 
 
+def _api_session(key):
+    headers = {"X-API-Key": key, "accept": "application/json"}
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=600)
+    return aiohttp.ClientSession(headers=headers, timeout=timeout, trust_env=True)
+
+
+async def _finish(session, rid, workdir, filename_prefix, *, details=None, quote=None, max_credits=0):
+    path = os.path.join(workdir, "result")
+    status = await video_jobs.receive(session, API, rid, path, recovering=details is None)
+    try:
+        width, height, container = video_jobs.media_info(path)
+        full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
+            filename_prefix, folder_paths.get_output_directory(), width, height)
+        filename = f"{name}_{counter:05d}_.{container}"
+        final = os.path.join(full_dir, filename)
+        shutil.move(path, final)
+    except Exception:
+        raise RuntimeError("Could not read or save the video. Check the output folder and free space. "
+                           f"Use Retrieve Video with request {rid} to download it again.") from None
+
+    if details is None:
+        details = [f"Retrieved {width}×{height} {container.upper()} from an existing job. No new render submitted."]
+    cost = credit_range(status) or quote
+    report = "\n".join([
+        *details,
+        "Topaz credit estimate: " + credit_text(cost),
+        *([f"Initial estimate: {credit_text(quote)}"] if quote and cost != quote else []),
+        *([f"WARNING Updated estimate exceeds max_credits ({max_credits}). Check Topaz for actual charges."]
+          if max_credits and cost and cost[1] > max_credits else []),
+        f"request {rid}",
+        os.path.join(subfolder, filename),
+    ])
+    logging.info("Topaz request %s saved as %s", rid, filename)
+    result = ui.SavedResult(filename, subfolder, io.FolderType.output)
+    return io.NodeOutput(InputImpl.VideoFromFile(final), report,
+                         ui={**ui.PreviewVideo([result]).as_dict(), "text": (report,)})
+
+
 class TopazVideoUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -357,11 +392,9 @@ class TopazVideoUpscale(io.ComfyNode):
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                          ignore_cleanup_errors=True) as workdir:
             src_path = cls._upload_file(video, workdir, upload_crf)
-            body, (out_w, out_h, out_fps, container) = build_request(
+            body, (out_w, out_h, out_fps, _) = build_request(
                 (src_w, src_h, fps, frames, os.path.getsize(src_path)), filters, resolution, encoder, compression)
-            headers = {"X-API-Key": key, "accept": "application/json"}
-            timeout = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=600)
-            async with aiohttp.ClientSession(headers=headers, timeout=timeout, trust_env=True) as s:
+            async with _api_session(key) as s:
                 if estimate_only:
                     from comfy_execution.graph import ExecutionBlocker
                     report = await estimate_report(s, body, max_credits)
@@ -375,41 +408,43 @@ class TopazVideoUpscale(io.ComfyNode):
                     raise ValueError(f"{warning} No credits reserved or video uploaded.")
                 if _interrupted():
                     raise comfy.model_management.InterruptProcessingException("Stopped before accepting the Topaz quote.")
-                rid = created["requestId"]
+                try:
+                    rid = video_jobs.request_id(created.get("requestId") if isinstance(created, dict) else None)
+                except ValueError:
+                    raise RuntimeError("Topaz returned an invalid request ID. No job was accepted.") from None
                 logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
                              rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
-                accepted = await _json(s, "PATCH", "%s/%s/accept" % (API, rid))
-                urls = accepted.get("urls") or []
-                if len(urls) != 1:
-                    raise RuntimeError("Topaz asked for a %d-part upload; only single-part uploads (files under 500 MB) "
-                                       "are supported. Request %s" % (len(urls), rid))
-                etag = await cls._put(urls[0], src_path)
-                await _json(s, "PATCH", "%s/%s/complete-upload/" % (API, rid),
-                            json={"uploadResults": [{"partNum": 1, "eTag": etag}]})
-                status = await cls._poll(s, rid)
-                out_path = os.path.join(workdir, "topaz." + container)
-                await cls._download(status["download"]["url"], out_path)
-            full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
-                filename_prefix, folder_paths.get_output_directory(), out_w, out_h)
-            filename = "%s_%05d_.%s" % (name, counter, container)
-            final = os.path.join(full_dir, filename)
-            shutil.move(out_path, final)
-        cost = credit_range(status) or quote
-        report = "\n".join([
-            " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
-            "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
-                src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
-            "Topaz credit estimate: " + credit_text(cost),
-            *([f"Initial estimate: {credit_text(quote)}"] if cost != quote else []),
-            *([f"WARNING Updated estimate exceeds max_credits ({max_credits}). Check Topaz for actual charges."]
-              if max_credits and cost and cost[1] > max_credits else []),
-            "request %s" % rid,
-            os.path.join(subfolder, filename),
-        ])
-        logging.info("Topaz: %s", report.replace("\n", " | "))
-        result = ui.SavedResult(filename, subfolder, io.FolderType.output)
-        return io.NodeOutput(InputImpl.VideoFromFile(final), report,
-                             ui={**ui.PreviewVideo([result]).as_dict(), "text": (report,)})
+                video_jobs.announce(rid, out_w, out_h)
+                await cls._submit(s, rid, src_path)
+                details = [
+                    " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
+                    "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
+                        src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
+                ]
+                return await _finish(s, rid, workdir, filename_prefix, details=details, quote=quote, max_credits=max_credits)
+
+    @classmethod
+    async def _submit(cls, session, rid, src_path):
+        stage = "acceptance"
+        try:
+            accepted = await _json(session, "PATCH", f"{API}/{rid}/accept")
+            urls = accepted.get("urls")
+            if not isinstance(urls, list) or not urls:
+                raise ValueError("Missing upload URL")
+            if len(urls) > 1:
+                raise RuntimeError(f"Topaz asked for a {len(urls)}-part upload. Only single-part uploads "
+                                   "(files under 500 MB) are supported.")
+            stage = "upload"
+            etag = await cls._put(urls[0], src_path)
+            stage = "upload confirmation"
+            await _json(session, "PATCH", f"{API}/{rid}/complete-upload/",
+                        json={"uploadResults": [{"partNum": 1, "eTag": etag}]})
+        except (TopazHTTPError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, AttributeError, TypeError) as exc:
+            code = f" (HTTP {exc.status})" if isinstance(exc, TopazHTTPError) else ""
+            raise RuntimeError(f"Topaz {stage} could not be confirmed{code}. Check request {rid} in Topaz. "
+                               "If processing started, use Retrieve Video. Resubmitting may charge twice.") from None
+        except RuntimeError as exc:
+            raise RuntimeError(f"{exc} Check request {rid} in Topaz before submitting again.") from None
 
     @staticmethod
     def _upload_file(video, workdir, crf):
@@ -432,51 +467,41 @@ class TopazVideoUpscale(io.ComfyNode):
                         raise RuntimeError("Topaz upload answered with a redirect (%d); the node doesn't follow it"
                                            % r.status)
                     if r.status >= 400:
-                        raise RuntimeError("Topaz upload failed (%d): %s" % (r.status, (await r.text())[:500]))
+                        raise RuntimeError(f"Topaz upload failed (HTTP {r.status}).")
                     etag = r.headers.get("ETag") or r.headers.get("etag")
         if not etag:
             raise RuntimeError("Topaz upload returned no ETag")
         return etag
 
-    @staticmethod
-    async def _poll(session, rid):
-        pbar = comfy.utils.ProgressBar(100)
-        start = time.monotonic()
-        last = None
-        while time.monotonic() - start < TIMEOUT_SECONDS:
-            if _interrupted():
-                raise comfy.model_management.InterruptProcessingException(
-                    "Stopped waiting for Topaz request %s. It keeps running and is billed; cancel it in the "
-                    "Topaz dashboard if needed." % rid)
-            st = await _json(session, "GET", "%s/%s/status" % (API, rid))
-            state = str(st.get("status", "")).lower()
-            if state != last:
-                logging.info("Topaz request %s: %s", rid, state)
-                last = state
-            progress = st.get("progress")
-            if isinstance(progress, (int, float)):
-                pbar.update_absolute(int(max(0, min(100, progress))))
-            if state == "complete":
-                return st
-            if state in ("failed", "canceled", "cancelled"):
-                raise RuntimeError("Topaz request %s %s: %s" % (rid, state, st.get("message") or st))
-            await asyncio.sleep(POLL_SECONDS)
-        raise TimeoutError("Topaz request %s did not finish within %d min; it may still complete and be billed."
-                           % (rid, TIMEOUT_SECONDS // 60))
 
-    @staticmethod
-    async def _download(url, path):
-        _https(url, "download")
-        timeout = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=1800)
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as s:
-            # nothing secret is sent, so a storage redirect is followed, but the file must still arrive over https
-            async with s.get(url) as r:
-                if r.status >= 400:
-                    raise RuntimeError("Topaz download failed (%d)" % r.status)
-                _https(str(r.url), "download")
-                with open(path, "wb") as f:
-                    async for chunk in r.content.iter_chunked(1 << 20):
-                        f.write(chunk)
+class TopazRetrieveVideo(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TopazAPIRetrieveVideo",
+            display_name="Topaz API: Retrieve Video (own key)",
+            search_aliases=["topaz", "recover", "resume", "download", "request ID"],
+            category="Topaz API/Video",
+            description="Wait for an existing Topaz request or download a finished video. Uses the configured API "
+                        "key. Never starts a render or uploads a clip. Run in a separate workflow to avoid rerunning paid nodes.",
+            inputs=[
+                io.String.Input("request_id", default="", tooltip="Paste the Topaz video request ID from the node "
+                                "or ComfyUI log, or select a recent request from this browser."),
+                io.String.Input("filename_prefix", default="video/topaz",
+                                tooltip="Path under ComfyUI's output folder. A counter and extension are added."),
+            ],
+            outputs=[io.Video.Output(display_name="video"), io.String.Output(display_name="report")],
+            is_output_node=True,
+        )
+
+    @classmethod
+    async def execute(cls, request_id, filename_prefix="video/topaz") -> io.NodeOutput:
+        rid = video_jobs.request_id(request_id)
+        logging.info("Retrieving Topaz request %s", rid)
+        async with _api_session(api_key()) as session:
+            with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
+                                             ignore_cleanup_errors=True) as workdir:
+                return await _finish(session, rid, workdir, filename_prefix)
 
 
-NODES = [TopazVideoUpscale]
+NODES = [TopazVideoUpscale, TopazRetrieveVideo]

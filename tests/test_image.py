@@ -61,12 +61,12 @@ def test_generative_requests_only_send_supported_settings():
         assert fields["creativity"] == "4" and fields["seed"] == "17"
 
 
-def test_extension_includes_both_nodes():
+def test_extension_includes_all_nodes():
     async def run():
         return await (await comfy_entrypoint()).get_node_list()
 
-    from topaz_api.video import TopazVideoUpscale
-    assert asyncio.run(run()) == [TopazVideoUpscale, image.TopazImageUpscale]
+    from topaz_api.video import TopazRetrieveVideo, TopazVideoUpscale
+    assert asyncio.run(run()) == [TopazVideoUpscale, TopazRetrieveVideo, image.TopazImageUpscale]
 
 
 def test_schema_supplies_live_estimate_settings():

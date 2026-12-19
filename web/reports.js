@@ -1,3 +1,5 @@
+import { attachPicker, remember } from "./video_jobs.js";
+
 // The report shows on the node itself, so it can be read without wiring a Preview Any node.
 const { app } = window.comfyAPI.app;
 
@@ -98,6 +100,19 @@ function showReport(node, message) {
 
 app.registerExtension({
   name: "TopazAPI.Reports",
+  setup() {
+    window.comfyAPI.api.api.addEventListener("topaz-video-request", ({ detail }) => {
+      remember(detail);
+      if (detail.workflow_id && app.graph?.id && detail.workflow_id !== app.graph.id) return;
+      const node = app.graph?.getNodeById(detail.node_id);
+      if (node?.comfyClass === "TopazAPIVideoUpscale") {
+        showReport(node, `Topaz request ${detail.request_id}\nIf interrupted, use Retrieve Video in a new workflow.`);
+      }
+    });
+  },
+  nodeCreated(node) {
+    if (node.comfyClass === "TopazAPIRetrieveVideo") attachPicker(node);
+  },
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (!nodeData.name?.startsWith("TopazAPI")) return;
     const onExecuted = nodeType.prototype.onExecuted;

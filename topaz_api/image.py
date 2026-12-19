@@ -19,7 +19,7 @@ import comfy.model_management
 import comfy.utils
 from comfy_api.latest import io
 
-from .client import TopazHTTPError, _https, _interrupted, _json, api_key
+from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key
 
 API = "https://api.topazlabs.com/image/v1"
 # Allow for queueing in addition to Topaz's processing limits (up to ~90 minutes).
@@ -158,7 +158,7 @@ async def _submit(session, endpoint, fields, data):
 
     try:
         created = await _json(session, "POST", API + endpoint, data_factory=form,
-                              retry_wait=lambda delay: _interruptible(asyncio.sleep(delay)),
+                              retry_wait=lambda delay: _interruptible(asyncio.sleep(delay), _check_interrupt),
                               timeout=aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=600))
         pid = created.get("process_id") if isinstance(created, dict) else None
         if not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", pid):
@@ -224,26 +224,16 @@ async def _cancel(session, job):
     logging.warning("Could not confirm cancellation of Topaz %s. It may still finish and be billed.", pid)
 
 
-async def _interruptible(operation, deadline=None):
-    # Watch for Stop even during a blocked GET or retry backoff.
-    task = asyncio.create_task(operation)
-    try:
-        while not task.done():
-            _check_interrupt()
-            if deadline is not None and time.monotonic() >= deadline:
-                raise _StopJob("Topaz exceeded the three-hour wait. Check the dashboard for billing status.")
-            await asyncio.wait({task}, timeout=1)
-        return task.result()
-    finally:
-        if not task.done():
-            task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-
 async def _wait(session, job, progress, index, remaining):
+    deadline = time.monotonic() + TIMEOUT_SECONDS
+
+    def check():
+        _check_interrupt()
+        if time.monotonic() >= deadline:
+            raise _StopJob("Topaz exceeded the three-hour wait. Check the dashboard for billing status.")
+
     try:
-        return await _interruptible(_poll(session, job.pid, progress, index, remaining),
-                                    time.monotonic() + TIMEOUT_SECONDS)
+        return await _interruptible(_poll(session, job.pid, progress, index, remaining), check)
     except _JobFailed:
         job.pid = ""
         raise
@@ -368,7 +358,7 @@ class TopazImageUpscale(io.ComfyNode):
                         used += each if cost is None else cost
                         if cost is not None and cost != each:
                             warnings.append(f"WARNING Image {index + 1}: Topaz reported {cost} credits, expected {each}.")
-                        pixels = await _interruptible(_download(api, storage, job.pid))
+                        pixels = await _interruptible(_download(api, storage, job.pid), _check_interrupt)
                     # Preserve the delivered pixels even if Topaz rounded the requested dimensions.
                     oh, ow, _ = pixels.shape
                     if output is None:

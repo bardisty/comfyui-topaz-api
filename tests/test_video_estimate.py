@@ -9,7 +9,9 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import TopazAPIExtension, video, video_preview
+from topaz_api import TopazAPIExtension, video, video_jobs, video_preview
+
+RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
 
 
 class Clip:
@@ -44,7 +46,10 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "comfy_execution.graph", SimpleNamespace(ExecutionBlocker=lambda msg: "blocked"))
     monkeypatch.setattr(video, "_json", AsyncMock())
     monkeypatch.setattr(video.TopazVideoUpscale, "_put", AsyncMock(return_value="etag"))
-    monkeypatch.setattr(video.TopazVideoUpscale, "_download", AsyncMock())
+    monkeypatch.setattr(video_jobs, "_interrupted", lambda: False)
+    monkeypatch.setattr(video_jobs, "_json", video._json)
+    monkeypatch.setattr(video_jobs, "_download", AsyncMock())
+    monkeypatch.setattr(video_jobs, "media_info", lambda _: (2560, 1440, "mp4"))
     return dict(video=Clip(), model={"model": "Proteus", "parameters": "Auto"}, resolution="2x source",
                 interpolation={"interpolation": "off"}, encoder="H265 10-bit", compression="Low",
                 filename_prefix="video/topaz")
@@ -83,7 +88,7 @@ def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, t
     assert [c.args[1:] for c in video._json.await_args_list] == [("POST", video.API + "/"), ("GET", video.BALANCE_API)]
     assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
     video.TopazVideoUpscale._put.assert_not_awaited()
-    video.TopazVideoUpscale._download.assert_not_awaited()
+    video_jobs._download.assert_not_awaited()
     assert not list(tmp_path.iterdir())
 
 
@@ -104,17 +109,17 @@ def test_new_quote_rechecked_for_paid_run_even_after_successful_preview(setup):
                                             ({"max_credits": 5}, [3, 5]), ({"max_credits": 1}, [0, 0])])
 def test_paid_request_accepts_same_id_at_limit_and_preserves_uncapped_workflows(setup, options, quote, tmp_path):
     video._json.side_effect = [
-        {"requestId": "paid", "estimates": {"cost": quote}}, {"urls": ["https://storage/upload"]}, {},
+        {"requestId": RID, "estimates": {"cost": quote}}, {"urls": ["https://storage/upload"]}, {},
         {"status": "complete", "download": {"url": "https://storage/download"}, "estimates": {"cost": [6, 6]}},
     ]
-    video.TopazVideoUpscale._download.side_effect = lambda url, path: Path(path).write_bytes(b"result")
+    video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(b"result")
     clip, report, _ = run(setup, **options)
     assert Path(clip.path).read_bytes() == b"result"
     assert "Topaz credit estimate: 6 credits" in report
     assert ("WARNING" in report) == bool(options.get("max_credits"))
     assert [c.args[1:] for c in video._json.await_args_list] == [
-        ("POST", video.API + "/"), ("PATCH", video.API + "/paid/accept"),
-        ("PATCH", video.API + "/paid/complete-upload/"), ("GET", video.API + "/paid/status"),
+        ("POST", video.API + "/"), ("PATCH", f"{video.API}/{RID}/accept"),
+        ("PATCH", f"{video.API}/{RID}/complete-upload/"), ("GET", f"{video.API}/{RID}/status"),
     ]
     assert list(tmp_path.iterdir()) == [Path(clip.path)]
 
@@ -125,6 +130,36 @@ def test_interrupt_while_quoting_does_not_reserve_credits(setup, monkeypatch):
     with pytest.raises(video.comfy.model_management.InterruptProcessingException):
         run(setup, max_credits=2)
     assert video._json.await_count == 1
+
+
+def test_ambiguous_upload_confirmation_recovers_by_id_without_another_submission(setup, monkeypatch, tmp_path):
+    announcements = []
+    monkeypatch.setattr(video_jobs, "announce", lambda rid, w, h: announcements.append((rid, w, h, video._json.await_count)))
+    video._json.side_effect = [
+        {"requestId": RID, "estimates": {"cost": [1, 2]}}, {"urls": ["https://storage/upload"]},
+        asyncio.TimeoutError("https://storage/?secret"),
+        {"status": "complete", "download": {"url": "https://storage/download"}},
+    ]
+    with pytest.raises(RuntimeError, match="upload confirmation") as exc:
+        run(setup, max_credits=2)
+    assert announcements == [(RID, 2560, 1440, 1)]
+    assert RID in str(exc.value) and "Retrieve Video" in str(exc.value) and "secret" not in str(exc.value)
+    assert not list(tmp_path.iterdir())
+
+    video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(b"result")
+    clip, report, _ = asyncio.run(video.TopazRetrieveVideo.execute(RID))
+    assert Path(clip.path).read_bytes() == b"result" and RID in report
+    assert [c.args[1] for c in video._json.await_args_list] == ["POST", "PATCH", "PATCH", "GET"]
+    assert video._json.await_args.args[2] == f"{video.API}/{RID}/status"
+    video.TopazVideoUpscale._put.assert_awaited_once()
+
+
+def test_invalid_request_id_stops_before_acceptance(setup):
+    video._json.return_value = {"requestId": "../untrusted"}
+    with pytest.raises(RuntimeError, match="invalid request ID"):
+        run(setup)
+    assert video._json.await_count == 1
+    video.TopazVideoUpscale._put.assert_not_awaited()
 
 
 def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_path):

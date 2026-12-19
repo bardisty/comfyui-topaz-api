@@ -10,6 +10,7 @@
   <a href="#recipes">Workflows</a>&emsp;
   <a href="#models">Models</a>&emsp;
   <a href="#costs-and-limits">Costs</a>&emsp;
+  <a href="#recovering-video-jobs">Recover video</a>&emsp;
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
@@ -20,7 +21,7 @@ Upscale a photo up to 6×, restore a clip, or change its frame rate. Choose the 
 | Before you run | Local estimate and optional batch limit | [Estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
 | Output | RGB images. Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
 | If you stop | Requests cancellation while waiting for processing | Stops waiting. The job can keep running and incur charges. |
-| If you retry | Can [reuse recent jobs](#recovering-image-jobs) while ComfyUI stays open | Can start another paid job. [Check Topaz first](#recovering-video-jobs). |
+| If you retry | Can [reuse recent jobs](#recovering-image-jobs) while ComfyUI stays open | Use [Retrieve Video](#recovering-video-jobs) with the original request ID, even after restarting ComfyUI. |
 
 ## Before and after
 
@@ -113,6 +114,8 @@ This screenshot uses sample job data. The report shows the delivered size, credi
 3. Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow. Check the estimate, expected size, frame rate, frame count and duration.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
+**If the run stops, keep the request ID.** Video Upscale shows it on the node and logs it before accepting the job. [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
+
 ### Video credit estimates
 
 | Action | What happens |
@@ -129,9 +132,9 @@ Both nodes show the report on the canvas and return it as text. A completed vide
 
 ## Recipes
 
-Find the [seven examples](example_workflows/) in ComfyUI's [Workflow Templates](https://docs.comfy.org/interface/features/template) or open a link below and choose **Download raw file** on GitHub. Drag the JSON file onto the canvas and select your own input.
+Find the [example workflows](example_workflows/) in ComfyUI's [Workflow Templates](https://docs.comfy.org/interface/features/template) or open a link below and choose **Download raw file** on GitHub. Drag the JSON file onto the canvas and select your own input.
 
-**Opening a workflow is free.** The image examples submit paid jobs with limits for one 1024 × 1024 image. The video examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack.
+**Opening a workflow is free.** The image examples submit paid jobs with limits for one 1024 × 1024 image. The four Video Upscale examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack.
 
 | Image workflow | Use it for | Starting settings |
 | --- | --- | --- |
@@ -145,6 +148,7 @@ Find the [seven examples](example_workflows/) in ComfyUI's [Workflow Templates](
 | [Starlight 2.7](example_workflows/video-starlight.json) | Restore AI footage at 4K | **4K (2160p)**, `sharpness` **4**. Lower it for a softer result. |
 | [Interpolation only](example_workflows/video-interpolation.json) | Convert 24 fps to 60 fps at the original size | **None (interpolation only)**, **Chronos**, `fps` **60**, `slowmo` **1**. |
 | [Upscale and interpolate](example_workflows/video-upscale-interpolation.json) | Double a 24 fps clip's dimensions and frame rate | **Proteus**, **2x source**, **Apollo**, `fps` **48**, `slowmo` **1**. |
+| [Retrieve Video](example_workflows/retrieve-video.json) | [Recover a running or finished job](#recovering-video-jobs) | Choose a recent request or paste its ID. No source clip or new render needed. |
 
 For a prompt-guided video, choose **Astra 2 (creative)** and describe the scene in `prompt`. Keep the clip to 450 frames or fewer. To export an editing master, choose **ProRes 422 HQ (mov)** with any enhancement model.
 
@@ -269,7 +273,17 @@ The node requests cancellation if you stop while waiting for processing, the wai
 
 ### Recovering video jobs
 
-Stopping the queue or reaching the three-hour timeout ends the local wait. **Cancel the job in Topaz if needed.** If it finished, check Topaz for the result before running again. Video Upscale can't resume by request ID or reuse a paid job.
+**Running Video Upscale again can start a second paid job.** If ComfyUI stopped, restarted or lost the connection after upload, use **Topaz API: Retrieve Video (own key)** with the same Topaz account.
+
+1. Open the [Retrieve Video workflow](example_workflows/retrieve-video.json) in a new tab, or add just **Retrieve Video** to an empty workflow. This keeps paid nodes out of the queue.
+2. Choose a recent request by time and output size, or paste the Topaz request ID from the original node, report or ComfyUI log into `request_id`. The ComfyUI prompt ID is a different ID.
+3. Run the workflow. The node waits if Topaz is still processing, then saves the original MP4 or MOV under `filename_prefix` (default `video/topaz`). It returns `video` and `report` and shows a preview. To download another copy, change the prefix and run again.
+
+Both video nodes retry temporary status and download errors. **Stop** and the three-hour processing timeout end the local wait. The original job can still finish and incur charges. To cancel it, check Topaz. Retrieve Video only checks status and downloads the result. It cannot finish an interrupted upload, accept a quote or restart a failed or canceled job.
+
+Download the result promptly. Topaz [normally provides a seven-day download link](https://developer.topazlabs.com/reference/video/get-request-status/get-video-request-status). Checking again doesn't renew an expired link.
+
+The recent list keeps up to 20 request IDs with timestamps and output dimensions in this browser for up to seven days. It can include jobs that never finished uploading. Use **Clear recent requests from this browser** to remove the list. If the browser missed the ID or storage is disabled, use the ComfyUI log.
 
 ## Troubleshooting
 
@@ -281,6 +295,7 @@ Stopping the queue or reaching the three-hour timeout ends the local wait. **Can
 | The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered. A linked model or scale may only be known at execution. |
 | **Estimate credits** is disabled | Connect an MP4 directly from **Load Video** and let the file finish loading. For other inputs or connected settings, turn on `estimate_only` and run. |
 | I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |
+| Retrieve Video can't find my request | Check that it's a Topaz video request ID and that the configured key belongs to the original account. Check Topaz for unfinished uploads, failed jobs or expired files. |
 | Topaz requests a multipart upload | Trim the clip or export a smaller MP4. For inputs the node converts, increasing `upload_crf` can reduce file size at the cost of quality. |
 | My video finished but won't preview | Open the saved file in a player that supports its codec. Try H.264 for future MP4 exports. Re-running just to change the codec can cost credits. |
 | ComfyUI crashed or I was charged without a result | Check the [recovery steps](#stopping-and-recovering-jobs) before running again. Keep the job ID for support. |

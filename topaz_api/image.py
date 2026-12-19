@@ -19,7 +19,7 @@ import comfy.model_management
 import comfy.utils
 from comfy_api.latest import io
 
-from .client import TopazHTTPError, _https, _json, api_key
+from .client import TopazHTTPError, _https, _interrupted, _json, api_key
 
 API = "https://api.topazlabs.com/image/v1"
 # Allow for queueing in addition to Topaz's processing limits (up to ~90 minutes).
@@ -143,28 +143,6 @@ def _form(fields, data):
     form = aiohttp.FormData(fields)
     form.add_field("image", data, filename="image.png", content_type="image/png")
     return form
-
-
-def _interrupted():
-    # ComfyUI 0.49 parks async prompts between turns. The global flag then
-    # belongs to another prompt. Read our own run without modifying the queue.
-    try:
-        from comfy_execution.utils import get_executing_context
-        context = get_executing_context()
-        if context is not None:
-            from server import PromptServer
-            interrupt = PromptServer.instance.prompt_queue.interrupt_prompt
-            executor = interrupt.__self__
-            for run in executor.runs:
-                if run.prompt_id == context.prompt_id:
-                    return run.interrupted or (executor.turn_holder is run and
-                                               comfy.model_management.processing_interrupted())
-            # Another branch can fail and remove this prompt while its async
-            # nodes are still running. No subsequent submission has a consumer.
-            return True
-    except (ImportError, AttributeError):
-        pass  # Older ComfyUI and standalone clients only expose the global flag.
-    return comfy.model_management.processing_interrupted()
 
 
 def _check_interrupt():

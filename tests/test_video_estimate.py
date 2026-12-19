@@ -1,0 +1,159 @@
+import asyncio
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from topaz_api import TopazAPIExtension, video, video_preview
+
+
+class Clip:
+    def __init__(self, path=None):
+        self.path = path
+
+    def get_stream_source(self):
+        return self.path
+
+    def get_dimensions(self):
+        return 1280, 720
+
+    def get_frame_rate(self):
+        return 24
+
+    def get_frame_count(self):
+        return 120
+
+    def save_to(self, path, **kwargs):
+        Path(path).write_bytes(b"local conversion")
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    monkeypatch.setenv("TOPAZ_API_KEY", "local-test-key")
+    monkeypatch.setattr(video.folder_paths, "get_temp_directory", lambda: str(tmp_path))
+    monkeypatch.setattr(video.folder_paths, "get_input_directory", lambda: str(tmp_path))
+    monkeypatch.setattr(video.folder_paths, "get_save_image_path", lambda *a: (str(tmp_path), "clip", 1, "", ""))
+    monkeypatch.setattr(video.InputImpl, "VideoFromFile", Clip, raising=False)
+    monkeypatch.setattr(video.io, "NodeOutput", lambda *args, **kwargs: (*args, kwargs["ui"]))
+    monkeypatch.setattr(video, "_interrupted", lambda: False)
+    monkeypatch.setitem(sys.modules, "comfy_execution.graph", SimpleNamespace(ExecutionBlocker=lambda msg: "blocked"))
+    monkeypatch.setattr(video, "_json", AsyncMock())
+    monkeypatch.setattr(video.TopazVideoUpscale, "_put", AsyncMock(return_value="etag"))
+    monkeypatch.setattr(video.TopazVideoUpscale, "_download", AsyncMock())
+    return dict(video=Clip(), model={"model": "Proteus", "parameters": "Auto"}, resolution="2x source",
+                interpolation={"interpolation": "off"}, encoder="H265 10-bit", compression="Low",
+                filename_prefix="video/topaz")
+
+
+def run(settings, **options):
+    return asyncio.run(video.TopazVideoUpscale.execute(**settings, **options))
+
+
+@pytest.mark.parametrize("cost", [None, [], [0], [1, 1, 1], [-1, 1], [2, 1], ["1", 2], [1, True],
+                                  [0.0, 1], [1, float("nan")], 0, {"min": 0, "max": 1}])
+def test_capped_run_requires_valid_range(setup, cost, tmp_path):
+    video._json.return_value = {"requestId": "new", "estimates": {"cost": cost}}
+    with pytest.raises(ValueError, match="valid credit estimate"):
+        run(setup, max_credits=10)
+    assert video._json.await_count == 1
+    video.TopazVideoUpscale._put.assert_not_awaited()
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("options", [{"max_credits": -1}, {"max_credits": False}, {"max_credits": 1.5},
+                                     {"estimate_only": 0}, {"estimate_only": "false"}])
+def test_invalid_controls_fail_before_request(setup, options):
+    with pytest.raises(ValueError):
+        run(setup, **options)
+    video._json.assert_not_awaited()
+
+
+def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, tmp_path):
+    setup["interpolation"] = dict(interpolation="Apollo", fps=48, slowmo=2, remove_duplicates=False)
+    video._json.side_effect = [{"requestId": "quote", "estimates": {"cost": [5, 8]}}, {"available_credits": 7}]
+    blocked, report, ui = run(setup, estimate_only=True, max_credits=6)
+    assert blocked == "blocked" and ui == {"text": (report,)}
+    assert "5–8 credits" in report and "Over max_credits (6)" in report and "available credits" in report
+    assert "2560×1440 @ 48 fps · ~480 frames · 10.00 s" in report
+    assert [c.args[1:] for c in video._json.await_args_list] == [("POST", video.API + "/"), ("GET", video.BALANCE_API)]
+    assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
+    video.TopazVideoUpscale._put.assert_not_awaited()
+    video.TopazVideoUpscale._download.assert_not_awaited()
+    assert not list(tmp_path.iterdir())
+
+
+def test_new_quote_rechecked_for_paid_run_even_after_successful_preview(setup):
+    video._json.side_effect = [
+        {"requestId": "first", "estimates": {"cost": [1, 1]}}, asyncio.TimeoutError(),
+        {"requestId": "second", "estimates": {"cost": [1, 5]}},
+    ]
+    _, report, _ = run(setup, estimate_only=True, max_credits=4)
+    assert "1 credit" in report and "Could not check" in report
+    with pytest.raises(ValueError, match="1–5 credits.*max_credits.*4.*No credits reserved"):
+        run(setup, max_credits=4)
+    assert [c.args[1] for c in video._json.await_args_list] == ["POST", "GET", "POST"]
+    video.TopazVideoUpscale._put.assert_not_awaited()
+
+
+@pytest.mark.parametrize("options,quote", [({}, None), ({"max_credits": 0}, [5, 500]),
+                                            ({"max_credits": 5}, [3, 5]), ({"max_credits": 1}, [0, 0])])
+def test_paid_request_accepts_same_id_at_limit_and_preserves_uncapped_workflows(setup, options, quote, tmp_path):
+    video._json.side_effect = [
+        {"requestId": "paid", "estimates": {"cost": quote}}, {"urls": ["https://storage/upload"]}, {},
+        {"status": "complete", "download": {"url": "https://storage/download"}, "estimates": {"cost": [6, 6]}},
+    ]
+    video.TopazVideoUpscale._download.side_effect = lambda url, path: Path(path).write_bytes(b"result")
+    clip, report, _ = run(setup, **options)
+    assert Path(clip.path).read_bytes() == b"result"
+    assert "Topaz credit estimate: 6 credits" in report
+    assert ("WARNING" in report) == bool(options.get("max_credits"))
+    assert [c.args[1:] for c in video._json.await_args_list] == [
+        ("POST", video.API + "/"), ("PATCH", video.API + "/paid/accept"),
+        ("PATCH", video.API + "/paid/complete-upload/"), ("GET", video.API + "/paid/status"),
+    ]
+    assert list(tmp_path.iterdir()) == [Path(clip.path)]
+
+
+def test_interrupt_while_quoting_does_not_reserve_credits(setup, monkeypatch):
+    video._json.return_value = {"requestId": "stopped", "estimates": {"cost": [1, 2]}}
+    monkeypatch.setattr(video, "_interrupted", lambda: True)
+    with pytest.raises(video.comfy.model_management.InterruptProcessingException):
+        run(setup, max_credits=2)
+    assert video._json.await_count == 1
+
+
+def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_path):
+    async def test():
+        routes = web.RouteTableDef()
+        monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=SimpleNamespace(
+            instance=SimpleNamespace(routes=routes))))
+        await TopazAPIExtension().on_load()
+        app = web.Application()
+        app.add_routes(routes)
+        url = "/topaz-api/video/estimate"
+        (tmp_path / "clip.mp4").write_bytes(b"0000ftypvideo bytes")
+        settings = dict(setup, max_credits=1, estimate_only=False, external="ignored")
+        del settings["video"]
+        async with TestClient(TestServer(app)) as client:
+            for name in ["../clip.mp4", "nested/clip.mp4", "D:clip.mp4", "clip.mov", "missing.mp4", None]:
+                response = await client.post(url, json=dict(settings, file=name))
+                assert response.status == 400
+            video._json.assert_not_awaited()
+            video._json.side_effect = [{"requestId": "unpaid", "estimates": {"cost": [0, 0]}},
+                                       {"available_credits": 0}]
+            response = await client.post(url, json=dict(settings, file="clip.mp4"))
+            assert response.status == 200
+            report = (await response.json())["report"]
+            assert "0 credits" in report and "WARNING" not in report
+            assert [c.args[1] for c in video._json.await_args_list] == ["POST", "GET"]
+            body = json.dumps(video._json.await_args_list[0].kwargs["json"])
+            assert all(s not in body for s in ["clip.mp4", "local-test-key", "video bytes", "external"])
+            video._json.side_effect = video_preview.TopazHTTPError("POST", "/video/", 401, "sensitive error")
+            response = await client.post(url, json=dict(settings, file="clip.mp4"))
+            assert response.status == 502 and "sensitive" not in await response.text()
+    asyncio.run(test())

@@ -2,28 +2,45 @@
 
 <p align="center">
   <strong>Upscale images and video in ComfyUI with your own Topaz API key</strong><br>
+  <a href="#before-and-after">Results</a>&emsp;
   <a href="#installation">Install</a>&emsp;
   <a href="#your-api-key">API key</a>&emsp;
-  <a href="#topaz-api-image-upscale">Image upscale</a>&emsp;
-  <a href="#topaz-api-video-upscale">Video upscale</a>&emsp;
-  <a href="#recipes">Recipes</a>&emsp;
+  <a href="#topaz-api-image-upscale">Image</a>&emsp;
+  <a href="#topaz-api-video-upscale">Video</a>&emsp;
+  <a href="#recipes">Workflows</a>&emsp;
   <a href="#models">Models</a>&emsp;
-  <a href="#costs-and-limits">Costs and limits</a>
+  <a href="#costs-and-limits">Costs</a>&emsp;
+  <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
-**Image Upscale** estimates credits on the canvas before you queue and returns images to your workflow. **Video Upscale** saves the finished clip without re-encoding it. Both nodes show a report after a run.
+Upscale a photo up to 6×, restore a clip, or change its frame rate. Choose the nodes marked **(own key)** to run jobs in Topaz's cloud and pay with **Topaz credits**. ComfyUI's built-in Topaz nodes use Comfy credits.
 
-![Load Video connected to Topaz API Video Upscale with Proteus, Auto, and 2x source selected. The node saves the video and displays a job report.](docs/images/workflow.svg)
+| | [Image Upscale](#topaz-api-image-upscale) | [Video Upscale](#topaz-api-video-upscale) |
+| --- | --- | --- |
+| Before you run | Local estimate and optional batch limit | [Estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
+| Output | RGB images. Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
+| If you stop | Requests cancellation while waiting for processing | Stops waiting. The job can keep running and incur charges. |
+| If you retry | Can [reuse recent jobs](#recovering-image-jobs) while ComfyUI stays open | Can start another paid job. [Check Topaz first](#recovering-video-jobs). |
 
-*With these settings, a 1280 × 720 clip becomes 2560 × 1440 at its original frame rate. No separate Save Video node is needed.*
+## Before and after
 
-**Which Topaz node should I use?** ComfyUI's built-in Topaz nodes use Comfy credits. Choose the nodes marked **(own key)** to send jobs directly to `api.topazlabs.com`. They appear in your Topaz dashboard and bill to your Topaz account. This pack also offers Starlight 2.7, all 12 Precision models, 1440p output, and ProRes 422 HQ.
+Open a preview and drag the divider to compare the original with the result. These are **Topaz's own examples**, each with a different source.
+
+| [Standard 2][standard-view] · Photo detail | [Wonder 4][wonder-view] · Restoration | [Bloom 2][bloom-view] · Creative detail |
+| :---: | :---: | :---: |
+| [![Macaw feathers before and after a 4× upscale][standard-thumb]][standard-view] | [![Family portrait before and after restoration][wonder-thumb]][wonder-view] | [![Dragon illustration before and after creative enhancement][bloom-thumb]][bloom-view] |
+| **[Proteus][proteus-view] · Video cleanup** | **[Starlight 2.7][starlight-view] · AI video** | **[Starlight Fast 3][fast-view] · AI video** |
+| [![Underwater footage before and after Proteus][proteus-thumb]][proteus-view] | [![Spaceship scene before and after Starlight 2.7 at 4K][starlight-thumb]][starlight-view] | [![Period drama scene before and after Starlight Fast 3][fast-thumb]][fast-view] |
+
+## Before you install
+
+- **ComfyUI 0.47.4 or newer** includes the Python dependencies. Topaz runs the models, so you don't need a local Topaz app, model downloads or a dedicated GPU for these nodes.
+- **You'll need a Topaz account, an [API key](#your-api-key) and credits.** Existing cloud credits work without a separate API subscription. Unlimited rendering in a Topaz app doesn't cover API jobs. [Topaz billing FAQ](https://developer.topazlabs.com/getting-started/faqs)
+- **Processing uploads your media**, settings and any prompt. Video estimates send metadata, settings and any prompt without uploading the video. Topaz says it deletes source and output files seven days after processing. [File retention](https://developer.topazlabs.com/getting-started/faqs) · [How the pack handles your data](SECURITY.md#api-keys)
 
 This is a community project. Topaz Labs doesn't make or support it.
 
 ## Installation
-
-You'll need **ComfyUI 0.47.4 or newer** and a [Topaz API key](https://developer.topazlabs.com). ComfyUI already includes all the Python packages this node needs.
 
 ### ComfyUI-Manager
 
@@ -49,108 +66,139 @@ git clone https://github.com/bardisty/comfyui-topaz-api.git
 
 ### Your API key
 
-Choose one method. If you set both, the environment variable takes priority.
+1. Open [Manage API Keys](https://account.topazlabs.com/manage-api), choose **Create API Key** and give the key a name. Copy it before leaving the page. [Topaz only shows it once](https://developer.topazlabs.com/getting-started/api-key).
+2. Choose one method below **on the machine running ComfyUI**. If you set both, the environment variable takes priority.
 
 | Method | Where to put the key | When changes take effect |
 | --- | --- | --- |
 | Text file | Paste just the key into `ComfyUI/user/topaz_api_key.txt`. If you use a custom user folder, put the file next to the `default/` folder. | On the next run |
 | Environment variable | Set `TOPAZ_API_KEY` in the environment that starts ComfyUI. | After restarting ComfyUI |
 
-Neither node has a key field, so your key stays out of saved workflows and output metadata. [See where your key and media go](SECURITY.md#api-keys).
+The key stays out of saved workflows and output metadata. **On a shared server, anyone who can run these nodes can spend credits from the configured account.** Only give queue access to people you trust.
 
 ## Topaz API: Image Upscale
 
-> [!IMPORTANT]
-> **API upscales spend Topaz credits**, even with unlimited image rendering in a Topaz app. Each new image job is billed separately. [Topaz billing FAQ](https://developer.topazlabs.com/getting-started/faqs)
+[Load the Standard 2 workflow](example_workflows/image-standard.json) or follow the steps below. You can [compare image costs](#image-upscale) and see a live estimate without sending anything to Topaz.
 
-1. Connect **Load Image** or **VAE Decode** to **Topaz API: Image Upscale (own key)** under **Topaz API → Image**.
-2. Choose a model and set `scale` from 1 to 6. The default doubles both dimensions. Use 1 for enhancement at the source size.
-3. Check the live estimate. To stop before upload if the estimated batch cost exceeds a limit, set `max_credits`. The default of 0 disables this check.
-4. Connect the `image` output to **Preview Image**, **Save Image**, or the next step in your pipeline and queue the workflow. The node returns an RGB batch in input order. It doesn't save a separate file.
+![Load Image connected to Image Upscale and Save Image. Standard 2 at 2× estimates one credit for a 968 × 544 output.](docs/images/image-workflow.png)
 
-| Model | Controls | Output per credit | 1024 × 1024 at 4× |
-| --- | --- | ---: | ---: |
-| [Standard 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/standard-2) | Sharpen, denoise and fix compression artifacts | 24 MP | 1 credit |
-| [Wonder 4](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/wonder-4) | Automatic restoration and face recovery | 8 MP | 3 credits |
-| [Bloom 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/creative/bloom-2) | Creativity, seed and optional prompt. Leave the prompt blank for automatic guidance. | 2 MP | 9 credits |
+1. Choose one still image in **Load Image**. Connect it to **Topaz API: Image Upscale (own key)** under **Topaz API → Image**. You can also connect **VAE Decode**.
+2. Start with **Standard 2**, `scale` **2** and `max_credits` **1**. Check the output size and estimated credits on the node. If it says **Over limit**, reduce the scale or choose a smaller image.
+3. Connect `image` to **Save Image** or **Preview Image** and run the workflow. **Even a preview spends credits** for each new job. The Topaz node returns an RGB batch in input order without saving a separate file.
 
-The estimate uses [Topaz's output megapixel pricing](https://developer.topazlabs.com/getting-started/model-pricing/image-models). It rounds up each image separately. The node reads dimensions from the loaded image or common workflows such as **Empty Latent Image → KSampler → VAE Decode**. When batch size is unknown, it shows credits per image. For other sources, enter the input width, height and optional batch size under **Manual**. Those values only affect the estimate and aren't saved. If a connection supplies the model or scale at runtime, the estimate waits until execution.
+Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension.
 
-The node checks `max_credits` against the actual input dimensions and batch count for each execution. This is an estimate for the full batch, including reused jobs. ComfyUI runs each item in a **list** separately, so each item gets its own limit. The estimate cannot guarantee a final charge. If Topaz reports a different cost, the node warns in the report and checks the remaining budget before submitting another image.
+<details>
+<summary>How to read the image report</summary>
 
-### Recovering image jobs
+<img src="docs/images/image-report.png" width="394" alt="Example report for a 484 × 272 image doubled to 968 × 544, with one estimated and one reported credit.">
 
-If a status check or download fails, the node retries it automatically. If the batch still stops, check the process IDs in the error or ComfyUI log against your Topaz dashboard. **If an upload was interrupted and no ID came back, check for a job before queueing again.** A second upload can cost credits even if the first result never reached ComfyUI.
+This screenshot uses sample job data. The report shows the delivered size, credits reported by Topaz when available, the original estimate and a process ID for each image. Save the IDs if you need to [recover a job](#recovering-image-jobs). Reused jobs include their original credit amounts.
 
-With the same ComfyUI process running, queue the same images in the same order with the same model settings and API key to reuse recent jobs. Changing only `max_credits` also reuses them if the batch passes the estimate check. An identical concurrent request waits for the first one. The node remembers up to 4,096 process IDs for six days in memory. Restarting ComfyUI, evicting an ID or changing the input can cause a new paid submission. Topaz keeps completed outputs for [seven days](https://developer.topazlabs.com/getting-started/faqs). If Topaz reports that a job is gone, the node forgets its ID and stops before submitting a replacement.
-
-The `report` shows each process ID, the number of reused jobs and the original credits reported by Topaz when available. If the delivered dimensions differ from the request, the node keeps the delivered pixels and reports the difference. All images in one output batch must have matching dimensions.
-
-The node accepts RGB images and uses 8-bit PNG for transfer. Output is limited to 32,000 pixels per side and 256 MP, or less if Pillow's image safety limit is lower (about 179 MP by default).
+</details>
 
 ## Topaz API: Video Upscale
 
 > [!IMPORTANT]
-> **Queueing a clip starts a paid job.** Try a short clip first. Once Topaz is processing it, stopping the ComfyUI queue only stops the wait. Cancel the job in your Topaz dashboard if needed.
+> **When `estimate_only` is off, running the node can spend Topaz credits.** Stopping ComfyUI leaves a processing job running at Topaz. If you don't see the estimate controls, update the pack before trying the examples.
 
-1. Add **Load Video** and choose a short MP4 under 500 MB. If you already have a **Create Video** node, you can use its output instead.
-2. Search for **Topaz API: Video Upscale (own key)** under **Topaz API → Video**. Connect the source's `VIDEO` output to `video`.
-3. To double the video's dimensions, select **Proteus**, leave `parameters` on **Auto**, set `resolution` to **2x source**, and leave `interpolation` **off**.
-4. Queue the workflow. When Topaz finishes, preview the result on the node or open `ComfyUI/output/video/`. The default filename starts with `topaz_`.
+[Load the Proteus workflow](example_workflows/video-proteus.json) or follow the steps below. [Compare video costs](#video-upscale) before choosing a model.
 
-The **video** output passes the saved file to the next node. The **report** output gives you the same text you see on the canvas, including the filters, input and output dimensions and frame rates, credit estimate when available, request ID, and file path.
+![Load Video connected to Topaz API Video Upscale with Proteus, Auto, and 2x source selected. The node saves the video and displays a job report.](docs/images/workflow.svg)
+
+*With these settings, a 1280 × 720 clip becomes 2560 × 1440 at its original frame rate. No separate Save Video node is needed.*
+
+1. Choose a short MP4 under 500 MB in **Load Video**, or use **Create Video**. Connect `VIDEO` to **Topaz API: Video Upscale (own key)** under **Topaz API → Video**.
+2. Select **Proteus**, leave `parameters` on **Auto**, choose **2x source** and leave `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**, so check both settings before running.
+3. Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow. Check the estimate, expected size, frame rate, frame count and duration.
+4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
+
+### Video credit estimates
+
+| Action | What happens |
+| --- | --- |
+| **Estimate credits** | Requests a quote for an MP4 connected directly from **Load Video**. No workflow runs. Changing the file or settings clears the quote. |
+| **Run** with `estimate_only` on | Uses the actual `VIDEO` input and connected settings. Returns the estimate through `report` and skips nodes that need this node's video output. Upstream and independent nodes can still run and incur costs. |
+| **Run** with `estimate_only` off | Requests a fresh estimate and checks `max_credits` before accepting the job. This is the default for new nodes and existing workflows. |
+
+Both estimate options require your key. They send video metadata, filter settings and any prompt to Topaz. Neither uploads the video or reserves credits. The node warns if the upper estimate exceeds your available credits. A failed balance lookup leaves the estimate usable. Non-MP4 and generated inputs may need a temporary local conversion to measure the upload size.
+
+**The limit applies to the top of the range.** For a quote of 3–5 credits, a limit of 4 stops the job and 5 allows it. A positive limit also stops the job if Topaz returns no usable quote. The default of **0 disables the limit**. Each clip gets its own check, including each item in a list. The check covers the initial estimate, not a cumulative budget or guaranteed final charge. Topaz [checks the file again after upload](https://developer.topazlabs.com/reference/video/create-request/create-video-request).
+
+Both nodes show the report on the canvas and return it as text. A completed video report includes the filters, dimensions, frame rates, credit estimate, request ID and path. If the estimate changes, the report shows both values.
 
 ## Recipes
 
-| Goal | Model | Settings |
+Find the [seven examples](example_workflows/) in ComfyUI's [Workflow Templates](https://docs.comfy.org/interface/features/template) or open a link below and choose **Download raw file** on GitHub. Drag the JSON file onto the canvas and select your own input.
+
+**Opening a workflow is free.** The image examples submit paid jobs with limits for one 1024 × 1024 image. The video examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack.
+
+| Image workflow | Use it for | Starting settings |
 | --- | --- | --- |
-| Clean up a clip at its original size | Proteus | Choose **source size** and **Auto**. Switch to **Relative** to adjust the cleanup. |
-| Restore an AI video at 4K | Starlight 2.7 | Choose **4K (2160p)**. Start at `sharpness` **4** and lower it for a softer result. |
-| Guide detail with a prompt | Astra 2 (creative) | Describe the scene in `prompt`. Keep the clip to 450 frames or fewer. |
-| Convert 24 fps to 48 fps at the same size | None (interpolation only) | Choose **Apollo** and set `fps` to **48**. Leave `slowmo` at **1**. |
-| Export a master for editing | Any enhancement model | Set `encoder` to **ProRes 422 HQ (mov)**. The compression setting has no effect. |
+| [Standard 2](example_workflows/image-standard.json) | Enlarge a photo or graphic while keeping the original detail | 2×, `max_credits` **1**. Adjust sharpening, denoising or compression repair as needed. |
+| [Wonder 4](example_workflows/image-wonder.json) | Restore a damaged photo or recover faces automatically | 2×, `max_credits` **1**. Inspect faces closely after restoration. |
+| [Bloom 2](example_workflows/image-bloom.json) | Add texture to AI artwork or an illustration | 2×, `max_credits` **3**. Replace the watercolor prompt or clear it for automatic guidance. |
+
+| Video workflow | Use it for | Starting settings |
+| --- | --- | --- |
+| [Proteus](example_workflows/video-proteus.json) | Clean up and enlarge a clip | **Auto**, **2x source**. Choose **source size** for cleanup alone. |
+| [Starlight 2.7](example_workflows/video-starlight.json) | Restore AI footage at 4K | **4K (2160p)**, `sharpness` **4**. Lower it for a softer result. |
+| [Interpolation only](example_workflows/video-interpolation.json) | Convert 24 fps to 60 fps at the original size | **None (interpolation only)**, **Chronos**, `fps` **60**, `slowmo` **1**. |
+| [Upscale and interpolate](example_workflows/video-upscale-interpolation.json) | Double a 24 fps clip's dimensions and frame rate | **Proteus**, **2x source**, **Apollo**, `fps` **48**, `slowmo` **1**. |
+
+For a prompt-guided video, choose **Astra 2 (creative)** and describe the scene in `prompt`. Keep the clip to 450 frames or fewer. To export an editing master, choose **ProRes 422 HQ (mov)** with any enhancement model.
 
 ## Models
 
-### Generative
+### Images
 
-Starlight and Astra work well for AI video and heavy restoration. Topaz bills these models per output frame.
+Choose **Standard 2** when you want to preserve the source. Adjust `sharpen`, `denoise` and `fix_compression` independently. **Wonder 4** handles restoration automatically. **Bloom 2** can invent details. Raise `creativity` to allow larger changes and keep the `seed` fixed when comparing prompts.
+
+### Video
+
+Start with **Proteus** for general cleanup or **Starlight 2.7** for heavy restoration. The pack includes all 12 Precision variants, 1440p output and ProRes 422 HQ export. If you only need a new frame rate, skip to [frame interpolation](#frame-interpolation).
+
+#### Generative
+
+Topaz bills Starlight and Astra per output frame.
 
 | Model | Controls and limits |
 | --- | --- |
 | Starlight 2.7 | `sharpness` from 1 to 5. Maximum output of 4096 px per side. |
-| Starlight Fast 3 and Fast 2 | No extra controls. |
+| Starlight Fast 3 and Fast 2 | Choose Fast 3 when turnaround matters. Neither version has extra controls. |
 | Astra 2 (creative) | `creativity` controls how much detail Astra can reinvent. Set it to 0 to stay closest to the source. Leave `sharp` at 0.5 to skip pre-sharpening. Up to 9,000 frames without a prompt or 450 with one. |
 | Starlight Precise 2.6 and 2.5 | 2.6 has a `sharpness` range of 1.0 to 5.0. Topaz replaced it with Starlight 2.7. Version 2.5 has no extra controls. |
 | Astra 1 / Starlight Creative | Low, middle, or high `creativity`. Deprecated, with retirement scheduled on or after January 1, 2027. |
 
-### Precision
+#### Precision
 
-These models cost less than the generative models and give you direct control over cleanup and sharpening.
+[Precision models](https://developer.topazlabs.com/video-models/upscaling-and-enhancement/precision) generally cost less than generative models and give you direct control over cleanup and sharpening.
 
-| Model | Variants and limits |
-| --- | --- |
-| Proteus | Standard or Natural (2× only) |
-| Rhea | Up to 4× |
-| Iris | Medium Quality or Low Quality, for faces |
-| Artemis | High, Medium, or Low Quality |
-| Gaia | High Quality or CG |
-| Theia | Fine Tune Detail or Fine Tune Fidelity |
+| Model | When to use it | Variants and limits |
+| --- | --- | --- |
+| Proteus | General cleanup, especially for a first test | Standard or Natural (2× only) |
+| Rhea | Enlarge fine textures at a high scale | Up to 4× |
+| Iris | Restore faces in soft or compressed footage | Medium Quality or Low Quality |
+| Artemis | Match cleanup strength to the source quality | High, Medium or Low Quality |
+| Gaia | Preserve clean footage or upscale animation and CG | High Quality or CG |
+| Theia | Tune sharpness or keep the original texture | Fine Tune Detail or Fine Tune Fidelity |
 
 Start with `parameters` set to **Auto**. Topaz estimates the settings and ignores the sliders. Choose **Relative** to adjust those estimates or **Manual** to use your exact values.
 
 Show advanced inputs to adjust detail, compression artifact recovery, noise, halos, preblur, sharpening, original detail recovery, grain, and grain size.
 
-### Frame interpolation
+#### Frame interpolation
 
 To change only the frame rate, set `model` to **None (interpolation only)**, choose an interpolation model, and set the target `fps`. The node keeps the source dimensions. You can also interpolate as part of an upscale.
+
+Try **Apollo** for exact multiples such as 24 → 48 fps, **Chronos** for layered movement or **Aion** for complex slow motion. The Fast variants favor simpler motion and shorter processing times. [Topaz interpolation guide](https://developer.topazlabs.com/video-models/frame-interpolation) · [Slow-motion examples](https://docs.topazlabs.com/video-ai/filters/frame-interpolation)
 
 - **Starlight and Astra** support Apollo and Chronos.
 - **Precision and interpolation-only jobs** also support Apollo Fast, Chronos Fast, and Aion.
 
 Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or turn on `remove_duplicates` to replace repeated frames. Lower `duplicate_threshold` to catch only near-identical frames.
 
-## Other inputs
+#### Other inputs
 
 | Input | What it does |
 | --- | --- |
@@ -164,14 +212,85 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 
 ### Image Upscale
 
-Check the [live estimate and per-model rates](#topaz-api-image-upscale) before queueing. The node requests cancellation if you stop while waiting for processing, the wait reaches three hours per image, or Topaz quotes more than the remaining credit limit. Check the ComfyUI log for confirmation. Topaz may decline cancellation or charge for work already done.
+Topaz [prices images](https://developer.topazlabs.com/getting-started/model-pricing/image-models) by **output** megapixels (MP) and rounds each image's cost up separately. For one 1024 × 1024 image, 2× produces 2048 × 2048 and 4× produces 4096 × 4096.
+
+| Model | Output per credit | 2× | 4× |
+| --- | ---: | ---: | ---: |
+| [Standard 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/standard-2) | 24 MP | 1 credit | 1 credit |
+| [Wonder 4](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/wonder-4) | 8 MP | 1 credit | 3 credits |
+| [Bloom 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/creative/bloom-2) | 2 MP | 3 credits | 9 credits |
+
+**`max_credits` stops the upload if the estimated batch cost exceeds your limit.** Its default of **0** disables the check. ComfyUI processes a list one item at a time, so each item gets its own limit. The estimate can't guarantee a final charge.
+
+<details>
+<summary>How the estimate works with connections, batches and retries</summary>
+
+The estimate reads dimensions from **Load Image** and common workflows such as **Empty Latent Image → KSampler → VAE Decode**. When the batch size is unknown, it shows credits per image. For other sources, enter the input width, height and optional batch size under **Manual**. These values only affect the estimate and aren't saved. A connected model or scale can defer the estimate until execution.
+
+At execution, the node checks actual input dimensions and the full batch count, including reused jobs. If Topaz reports a different cost, the report warns you and the node checks the remaining budget before submitting another image.
+
+</details>
+
+The node transfers **8-bit RGB PNGs** and doesn't preserve transparency. Output is limited to 32,000 pixels per side and 256 MP, or less if Pillow's image safety limit is lower (about 179 MP by default). The node keeps the delivered pixels and flags any size difference in the report. All images in an output batch must have matching dimensions.
 
 ### Video Upscale
 
-- **Billing.** The credit estimate appears in the report **after** the job finishes. Check your Topaz account for actual charges. Slow motion increases the number of output frames and can raise the cost.
-- **Timeout.** The node stops waiting after three hours. The job may still finish and incur charges. Check its status in the Topaz dashboard.
-- **Uploads.** The node supports single-part uploads under 500 MB. For inputs converted to MP4, the limit applies to the converted file.
-- **Output size.** Starlight 2.7 and H.264 each limit output to 4096 px per side. The node checks these limits and Astra 2's frame count before upload.
+For a **10-second, 1280 × 720 clip at 30 fps** with interpolation off, Topaz publishes these estimates for 300 output frames.
+
+| Model | 1080p | 4K |
+| --- | ---: | ---: |
+| [Proteus](https://developer.topazlabs.com/getting-started/model-pricing/video-models) | 3 credits | 9 credits |
+| [Starlight 2.7](https://developer.topazlabs.com/video-models/upscaling-and-enhancement/generative/starlight-2.7) | 12 credits | 26 credits |
+| [Starlight Fast 3](https://developer.topazlabs.com/video-models/upscaling-and-enhancement/generative/starlight-fast-3) | 12 credits | 26 credits |
+
+These rates were checked in December 2026. Topaz's Proteus example uses H.265 with **High** compression. The node defaults to **Low**. Use the [calculator](https://developer.topazlabs.com/credit-calculator) for your settings, especially if you add interpolation or slow motion. Check your Topaz account for actual charges.
+
+For a shorter test, **5 seconds at 24 fps** gives 120 frames. Both Starlight models above estimate **5 credits at 1080p** or **11 at 4K**. Topaz says [Fast 3](https://developer.topazlabs.com/video-models/upscaling-and-enhancement/generative/starlight-fast-3) can render 10 seconds at 1080p in under 40 seconds. Allow extra time for transfers and queueing.
+
+- Use a clip **under 500 MB**. The node supports single-part uploads only. For other formats, the size of the converted MP4 counts.
+- Starlight 2.7 and H.264 each cap the output at **4096 pixels per side**. The node checks these limits and Astra 2's frame count before upload.
+
+## Stopping and recovering jobs
+
+**Check your [Topaz account](https://account.topazlabs.com/manage-api) before resubmitting.** Look for the process ID (image) or request ID (video) in the report, error or ComfyUI log. If an upload stopped before you received an ID, check for a matching job. A second upload can cost credits even if the first result never reached ComfyUI.
+
+### Recovering image jobs
+
+If a status check or download fails, the node retries automatically. If a batch still stops, **keep ComfyUI running**. Queue the same images in the same order with the same model settings and key to reuse recent jobs. Changing only `max_credits` preserves reuse if the batch passes the check.
+
+<details>
+<summary>When can an image retry cost credits?</summary>
+
+The node stores up to 4,096 process IDs for six days in memory. Restarting ComfyUI, losing a cached ID or changing an input can cause a new paid submission. If Topaz reports a job is gone, the node forgets its ID and stops before submitting a replacement. An identical concurrent request waits for the first one.
+
+The node requests cancellation if you stop while waiting for processing, the wait reaches three hours per image or Topaz quotes more than the remaining limit. Check the ComfyUI log for confirmation. Topaz may decline cancellation or charge for work already done.
+
+</details>
+
+### Recovering video jobs
+
+Stopping the queue or reaching the three-hour timeout ends the local wait. **Cancel the job in Topaz if needed.** If it finished, check Topaz for the result before running again. Video Upscale can't resume by request ID or reuse a paid job.
+
+## Troubleshooting
+
+| Problem | What to check |
+| --- | --- |
+| I can't find the nodes | Check the [Manager install notes](#comfyui-manager), restart ComfyUI, refresh the page and search for `own key`. Check the startup log for import errors. |
+| My key is missing or rejected | Check the path in the error, the filename (including a possible extra `.txt`) and whether `TOPAZ_API_KEY` overrides the file. The [key setup](#your-api-key) happens on the ComfyUI host. |
+| I see an estimate but the job fails | The image estimate runs locally and can't validate a key or balance. Check the account that owns the key for available credits. |
+| The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered. A linked model or scale may only be known at execution. |
+| **Estimate credits** is disabled | Connect an MP4 directly from **Load Video** and let the file finish loading. For other inputs or connected settings, turn on `estimate_only` and run. |
+| I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |
+| Topaz requests a multipart upload | Trim the clip or export a smaller MP4. For inputs the node converts, increasing `upload_crf` can reduce file size at the cost of quality. |
+| My video finished but won't preview | Open the saved file in a player that supports its codec. Try H.264 for future MP4 exports. Re-running just to change the codec can cost credits. |
+| ComfyUI crashed or I was charged without a result | Check the [recovery steps](#stopping-and-recovering-jobs) before running again. Keep the job ID for support. |
+
+<details>
+<summary>Can I connect a frame batch or keep the audio?</summary>
+
+Video Upscale takes ComfyUI's `VIDEO` type. If your loader returns `IMAGE` frames, use **Create Video** with the original frame rate and connect the audio if available. The node asks Topaz to copy the audio. It has no separate audio retiming controls, so check sync on a short test before using slow motion.
+
+</details>
 
 ## License
 
@@ -182,3 +301,16 @@ Topaz API is licensed under [GPL-3.0-or-later](LICENSE), the same license as Com
 <p align="center">
   <a href="#top"><img src="docs/images/icon.png" width="48" alt="Topaz API"><br>Back to top</a>
 </p>
+
+[standard-view]: https://compare.topazlabs.com/share/image?src1=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2FBird.png&src1label=Before&src2=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2FBird%20Standard%202%204x.png&src2label=After&zoom=1&view=slider
+[standard-thumb]: <https://4007072434-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2FJkSwaYgAsTQke14gpXAF%2Fuploads%2FYDLk41ND0n3B5ZXTohfH%2FStandard_2_slider.jpg?alt=media>
+[wonder-view]: https://compare.topazlabs.com/share/image?src1=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2Fwonder4_ex3-oldphoto.jpg&src1label=Before&src2=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2Fwonder4_ex3-output.png&src2label=After&zoom=1&view=slider
+[wonder-thumb]: <https://938351258-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2Fik4tc42rkpL9SRR51NLK%2Fuploads%2F7vkUm52IkyNp9odXUYPh%2FWonder4_ex3-oldphoto_slider.jpg?alt=media>
+[bloom-view]: https://compare.topazlabs.com/share/image?src1=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2FGenerated%20Image%20December%2016%2C%202025%20-%2010_17AM%20copy.png&src1label=Before&src2=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2FGenerated%20Image%20December%2016%2C%202025%20-%2010_17AM-bloom-2.png&src2label=After&zoom=1&view=slider
+[bloom-thumb]: <https://4007072434-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2FJkSwaYgAsTQke14gpXAF%2Fuploads%2FzYcRJaeJpXlBpCcGuz2Q%2FBloom2_Generated_Image_December_16_2025_-_10_17AM_slider.jpg?alt=media>
+[proteus-view]: https://compare.topazlabs.com/share/video?src1=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2FSC_RipAq_001_EPRIII_LQ2.mp4&src1label=Before&src2=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2FSC_RipAq_001_EPRIII_LQ2_1_prob4.mp4&src2label=After&zoom=1&view=slider
+[proteus-thumb]: <https://4007072434-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2FJkSwaYgAsTQke14gpXAF%2Fuploads%2FUrxNNr6PLLPjh6Z9XyhU%2FProteus_(Ex_1)_slider.jpg?alt=media>
+[starlight-view]: https://compare.topazlabs.com/share/video?src1=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2Fstarlight27_Cinematic_ultra-photorealistic_v_232585_Oqn.mp4&src1label=Before&src2=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2Fstarlight27_Cinematic_ultra-photorealistic_v_232585_Oqn-SL-2.7-enhancement-model-starlight-2-7-sharpness-max-speed-boost-on-4k.mp4&src2label=After&zoom=1&view=slider
+[starlight-thumb]: <https://938351258-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2Fik4tc42rkpL9SRR51NLK%2Fuploads%2Fn03A2DYPo3AMlOlg0DJr%2FStarlight_27_-_genai_232585_slider.jpg?alt=media>
+[fast-view]: https://compare.topazlabs.com/share/video?src1=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2Fvideo19-seedance1.5pro-slf3-before.mp4&src1label=Before&src2=https%3A%2F%2Fdownloads.topazlabs.com%2Fweb-assets%2Fmodel-examples%2Fvideo19-seedance1.5pro-slf3-after.mp4&src2label=After&zoom=1&view=slider
+[fast-thumb]: <https://4007072434-files.gitbook.io/~/files/v0/b/gitbook-x-prod.appspot.com/o/spaces%2FJkSwaYgAsTQke14gpXAF%2Fuploads%2FWxbaubRraS4eiZeGo6Ws%2Fvideo19-seedance1.5pro-slf3_slider.jpg?alt=media>

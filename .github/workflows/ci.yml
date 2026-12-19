@@ -40,8 +40,8 @@ jobs:
         run: |
           for f in web/*.js; do cp "$f" "$RUNNER_TEMP/$(basename "$f" .js).mjs"; node --check "$RUNNER_TEMP/$(basename "$f" .js).mjs"; done
 
-      - name: Image credit estimates
-        run: node --test tests/estimate.test.mjs
+      - name: Image and video credit estimates
+        run: node --test tests/*.test.mjs
 
       - name: Install
         run: |

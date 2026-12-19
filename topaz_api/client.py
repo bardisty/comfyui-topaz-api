@@ -4,6 +4,7 @@ import os
 from urllib.parse import urlsplit
 
 import aiohttp
+import comfy.model_management
 import folder_paths
 
 KEY_ENV = "TOPAZ_API_KEY"
@@ -22,6 +23,28 @@ def api_key():
         raise RuntimeError("No Topaz API key: set the %s environment variable (then restart ComfyUI) or put the key in %s"
                            % (KEY_ENV, os.path.join(folder_paths.get_user_directory(), KEY_FILE)))
     return key
+
+
+def _interrupted():
+    # ComfyUI 0.49 parks async prompts between turns. The global flag then
+    # belongs to another prompt. Read our own run without modifying the queue.
+    try:
+        from comfy_execution.utils import get_executing_context
+        context = get_executing_context()
+        if context is not None:
+            from server import PromptServer
+            interrupt = PromptServer.instance.prompt_queue.interrupt_prompt
+            executor = interrupt.__self__
+            for run in executor.runs:
+                if run.prompt_id == context.prompt_id:
+                    return run.interrupted or (executor.turn_holder is run and
+                                               comfy.model_management.processing_interrupted())
+            # Another branch can fail and remove this prompt while its async
+            # nodes are still running. No subsequent submission has a consumer.
+            return True
+    except (ImportError, AttributeError):
+        pass  # Older ComfyUI and standalone clients only expose the global flag.
+    return comfy.model_management.processing_interrupted()
 
 
 class TopazHTTPError(RuntimeError):

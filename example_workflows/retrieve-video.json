@@ -1,0 +1,57 @@
+{
+  "id": "df9da3ff-d0d9-49a6-ba95-56ce02d76c93",
+  "revision": 0,
+  "last_node_id": 2,
+  "last_link_id": 0,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "Note",
+      "pos": [50, 170],
+      "size": [320, 200],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Recover an existing video",
+      "properties": {},
+      "widgets_values": ["Choose a recent request or paste the Topaz request ID from the ComfyUI log. Run this workflow to wait for the existing job and save the result. No source clip is needed.\n\nThe original job can still cost Topaz credits. Running Video Upscale again can start a second paid job."],
+      "color": "#432",
+      "bgcolor": "#653"
+    },
+    {
+      "id": 2,
+      "type": "TopazAPIRetrieveVideo",
+      "pos": [440, 170],
+      "size": [430, 150],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {"name": "video", "type": "VIDEO", "links": null},
+        {"name": "report", "type": "STRING", "links": null}
+      ],
+      "properties": {
+        "Node name for S&R": "TopazAPIRetrieveVideo",
+        "cnr_id": "topaz-api"
+      },
+      "widgets_values": ["", "video/topaz"],
+      "widgets_values_named": {
+        "request_id": "",
+        "filename_prefix": "video/topaz"
+      }
+    }
+  ],
+  "links": [],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 1,
+      "offset": [230, 40]
+    }
+  },
+  "version": 0.4
+}

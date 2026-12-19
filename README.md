@@ -4,7 +4,7 @@
   <strong>Upscale images and video in ComfyUI with your own Topaz API key</strong><br>
   <a href="#before-and-after">Results</a>&emsp;
   <a href="#installation">Install</a>&emsp;
-  <a href="#your-api-key">API key</a>&emsp;
+  <a href="#your-api-key">API key &amp; balance</a>&emsp;
   <a href="#topaz-api-image-upscale">Image</a>&emsp;
   <a href="#topaz-api-video-upscale">Video</a>&emsp;
   <a href="#recipes">Workflows</a>&emsp;
@@ -72,10 +72,16 @@ git clone https://github.com/bardisty/comfyui-topaz-api.git
 
 | Method | Where to put the key | When changes take effect |
 | --- | --- | --- |
-| Text file | Paste just the key into `ComfyUI/user/topaz_api_key.txt`. If you use a custom user folder, put the file next to the `default/` folder. | On the next run |
+| Text file | Paste just the key into `ComfyUI/user/topaz_api_key.txt`. If you use a custom user folder, put the file next to the `default/` folder. | On the next check or run |
 | Environment variable | Set `TOPAZ_API_KEY` in the environment that starts ComfyUI. | After restarting ComfyUI |
 
-The key stays out of saved workflows and output metadata. **On a shared server, anyone who can run these nodes can spend credits from the configured account.** Only give queue access to people you trust.
+### Check your key and balance
+
+Click **Check API key & balance** on any node in this pack, or open **Help → Topaz API: Check key and balance** from the ComfyUI menu. This works on an empty canvas. It checks the configured key with Topaz without queuing a workflow, uploading media or spending credits.
+
+**API key verified** means Topaz accepted the key. The dialog shows which key source ComfyUI used. Compare your estimate with **Available** credits. **Total** includes any credits already **Reserved** for other jobs. A valid key can have zero available credits. Click **Refresh** to check again. [Topaz credit balance](https://developer.topazlabs.com/reference/account/credits)
+
+The key stays out of the browser, saved workflows and output metadata. **On a shared server, anyone with access to ComfyUI can check the balance, and anyone who can run the nodes can spend credits.** Set `TOPAZ_API_HIDE_BALANCE=1` on the host and restart ComfyUI to hide the amounts while keeping key validation available. Only give queue access to people you trust.
 
 ## Topaz API: Image Upscale
 
@@ -290,8 +296,9 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | Problem | What to check |
 | --- | --- |
 | I can't find the nodes | Check the [Manager install notes](#comfyui-manager), restart ComfyUI, refresh the page and search for `own key`. Check the startup log for import errors. |
-| My key is missing or rejected | Check the path in the error, the filename (including a possible extra `.txt`) and whether `TOPAZ_API_KEY` overrides the file. The [key setup](#your-api-key) happens on the ComfyUI host. |
-| I see an estimate but the job fails | The image estimate runs locally and can't validate a key or balance. Check the account that owns the key for available credits. |
+| My key is missing or rejected | [Check the key source](#check-your-key-and-balance). Save just the key on one line in a UTF-8 file. Check for an extra `.txt` extension. If `TOPAZ_API_KEY` is set, changing the file has no effect. Restart ComfyUI after editing the environment variable. |
+| The check timed out or Topaz is unavailable | The check couldn't verify the key. Check the host's connection and try **Refresh** later. |
+| I see an estimate but the job fails | The image estimate runs locally. Use [Check API key & balance](#check-your-key-and-balance) to verify the key and compare the estimate with available credits. |
 | The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered. A linked model or scale may only be known at execution. |
 | **Estimate credits** is disabled | Connect an MP4 directly from **Load Video** and let the file finish loading. For other inputs or connected settings, turn on `estimate_only` and run. |
 | I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |

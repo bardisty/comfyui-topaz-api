@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import stat
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -11,18 +12,38 @@ KEY_ENV = "TOPAZ_API_KEY"
 KEY_FILE = "topaz_api_key.txt"
 
 
-# Never a widget, so the key can't end up in saved workflows or in the metadata of saved files.
-def api_key():
+class KeyConfigError(RuntimeError):
+    def __init__(self, code, source, message):
+        self.code = code
+        self.source = source
+        super().__init__(message)
+
+
+def configured_key():
+    """Resolve the same host credential for account checks and for jobs."""
     key = os.environ.get(KEY_ENV, "").strip()
+    source = KEY_ENV
     if not key:
+        source = KEY_FILE
         path = os.path.join(folder_paths.get_user_directory(), KEY_FILE)
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8") as f:
+        try:
+            if not stat.S_ISREG(os.stat(path).st_mode):
+                raise OSError("Expected a regular key file.")
+            with open(path, encoding="utf-8-sig") as f:
                 key = f.read().strip()
-    if not key:
-        raise RuntimeError("No Topaz API key: set the %s environment variable (then restart ComfyUI) or put the key in %s"
-                           % (KEY_ENV, os.path.join(folder_paths.get_user_directory(), KEY_FILE)))
-    return key
+        except FileNotFoundError:
+            raise KeyConfigError("missing", None, f"No Topaz API key. Set {KEY_ENV} and restart ComfyUI "
+                                 f"or put the key in {path}.") from None
+        except (OSError, UnicodeError):
+            raise KeyConfigError("unreadable", source,
+                                 f"Cannot read {KEY_FILE}. Check permissions and UTF-8 encoding.") from None
+    if not key or not key.isascii() or not key.isprintable() or " " in key:
+        raise KeyConfigError("malformed", source, f"Put only the Topaz API key on one line in {source}.")
+    return key, source
+
+
+def api_key():
+    return configured_key()[0]
 
 
 def _interrupted():
@@ -67,7 +88,7 @@ class TopazHTTPError(RuntimeError):
         super().__init__(f"Topaz {method} {path} failed ({status}): {text[:1500]}")
 
 
-async def _json(session, method, url, *, data_factory=None, retry_get=False, required_field=None,
+async def _json(session, method, url, *, data_factory=None, retry_get=False, retry_429=True, required_field=None,
                 retry_wait=None, **kwargs):
     # A redirect is an error, not followed: on a redirect to another host aiohttp drops only the Authorization and
     # Cookie headers, so the session's X-API-Key would go to whatever host the redirect named.
@@ -88,7 +109,7 @@ async def _json(session, method, url, *, data_factory=None, retry_get=False, req
                 if 300 <= r.status < 400:
                     raise RuntimeError("Topaz %s %s answered with a redirect (%d); the node doesn't follow redirects "
                                        "with your API key" % (method, urlsplit(url).path, r.status))
-                if attempt < 5 and (r.status == 429 or transient):
+                if attempt < 5 and ((retry_429 and r.status == 429) or transient):
                     wait = r.headers.get("Retry-After", "")
                     if wait.isdecimal() and len(wait) < 6:
                         delay = max(delay, min(int(wait), 60))

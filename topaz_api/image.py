@@ -26,6 +26,14 @@ API = "https://api.topazlabs.com/image/v1"
 TIMEOUT_SECONDS = 3 * 3600
 # Per-model rates from developer.topazlabs.com/image-models/upscaling-and-enhancement.
 MP_PER_CREDIT = {"Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2}
+MODEL_GUIDE = [
+    dict(model="Standard 2", goal="Enlarge a photo or graphic",
+         tip="Keep the original detail. Adjust sharpening, noise and compression separately."),
+    dict(model="Wonder 4", goal="Restore an old or blurry photo",
+         tip="Let the model handle the repairs. Check faces and fine details for changes."),
+    dict(model="Bloom 2", goal="Add texture to artwork",
+         tip="Bloom can invent detail. Try low creativity first and add a prompt if needed."),
+]
 MAX_SIDE = 32_000
 # Pillow refuses to open images above twice its decompression bomb warning threshold.
 MAX_PIXELS = min(256_000_000, 2 * (Image.MAX_IMAGE_PIXELS or 256_000_000))
@@ -289,7 +297,8 @@ class TopazImageUpscale(io.ComfyNode):
             node_id="TopazAPIImageUpscale",
             display_name="Topaz API: Image Upscale (own key)",
             category="Topaz API/Image",
-            search_aliases=["topaz", "gigapixel", "upscale", "wonder", "bloom", "super resolution"],
+            search_aliases=["topaz", "gigapixel", "upscale", "standard", "wonder", "bloom", "super resolution",
+                            "restore photo"],
             description="Upscale an RGB image or batch with your own Topaz key. Each new job uses Topaz credits. "
                         "Connect the image output to Preview Image, Save Image or another node.",
             inputs=[
@@ -304,7 +313,9 @@ class TopazImageUpscale(io.ComfyNode):
                                         tooltip="Leave blank for an automatic prompt."),
                         io.Int.Input("seed", default=2, min=1, max=2000),
                     ]),
-                ], tooltip="Standard preserves detail, Wonder restores automatically, Bloom adds creative detail."),
+                ], tooltip="Try Standard 2 for photos, Wonder 4 for restoration or Bloom 2 for creative detail. "
+                           "Use Help me choose a model to compare costs.",
+                   extra_dict={"topaz_guide": MODEL_GUIDE}),
                 io.Int.Input("scale", default=2, min=1, max=6, step=1,
                              tooltip="Multiply both dimensions. Use 1 for enhancement at the original size.",
                              extra_dict={"topaz_rates": MP_PER_CREDIT, "topaz_max_side": MAX_SIDE,

@@ -10,10 +10,31 @@ from hypothesis import strategies as st
 
 from topaz_api.video import (ENCODER_MAX_SIDE, ENCODERS, GENERATIVE, GENERATIVE_INTERPOLATION,
                                     INTERPOLATION, MODEL_IDS, MODEL_KIND, MODEL_MAX_SIDE, NO_UPSCALE, PRECISION_FIELDS,
-                                    RESOLUTIONS, _https, _json, build_filters, build_request, target_size)
+                                    RESOLUTIONS, _https, _json, _model_guide, build_filters, build_request, target_size)
 
 sizes = st.integers(64, 8192)
 unit = st.floats(0, 1)
+
+
+def test_guide_uses_available_models_and_matches_interpolation_rules():
+    guide = _model_guide()
+    assert guide[0]["model"] == "Proteus"
+    assert len({item["model"] for item in guide}) == len(guide)
+    assert any(item["model"] == NO_UPSCALE for item in guide)
+    for item in guide:
+        name = item["model"]
+        assert item["goal"] and item["tip"]
+        if name == NO_UPSCALE:
+            assert item["start_interpolation"] in INTERPOLATION
+        else:
+            assert name in MODEL_IDS and "deprecated" not in name
+            assert "start_interpolation" not in item
+        if name in {model for model, _, _ in GENERATIVE}:
+            allowed = set(item["allowed_interpolation"])
+            assert "off" in allowed
+            assert {INTERPOLATION[i] for i in allowed - {"off"}} == GENERATIVE_INTERPOLATION
+        else:
+            assert "allowed_interpolation" not in item
 
 
 @given(sizes, sizes, st.sampled_from(sorted(RESOLUTIONS)))

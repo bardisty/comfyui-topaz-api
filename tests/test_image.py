@@ -14,6 +14,11 @@ from PIL import Image
 from topaz_api import comfy_entrypoint, image
 
 
+def test_guide_covers_every_priced_image_model_once():
+    assert [item["model"] for item in image.MODEL_GUIDE] == list(image.MP_PER_CREDIT)
+    assert all(item["goal"] and item["tip"] for item in image.MODEL_GUIDE)
+
+
 @pytest.fixture(autouse=True)
 def isolate_jobs():
     image._recent.clear()

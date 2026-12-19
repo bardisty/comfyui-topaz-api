@@ -85,7 +85,7 @@ The key stays out of the browser, saved workflows and output metadata. **On a sh
 
 ## Topaz API: Image Upscale
 
-[Load the Standard 2 workflow](example_workflows/image-standard.json) or follow the steps below. You can [compare image costs](#image-upscale) and see a live estimate without sending anything to Topaz.
+[Load the Standard 2 workflow](example_workflows/image-standard.json) or follow the steps below. Click [**Help me choose a model**](#models) on the node to compare estimates for your image without sending anything to Topaz.
 
 ![Load Image connected to Image Upscale and Save Image. Standard 2 at 2× estimates one credit for a 968 × 544 output.](docs/images/image-workflow.png)
 
@@ -116,7 +116,7 @@ This screenshot uses sample job data. The report shows the delivered size, credi
 *With these settings, a 1280 × 720 clip becomes 2560 × 1440 at its original frame rate. No separate Save Video node is needed.*
 
 1. Choose a short MP4 under 500 MB in **Load Video**, or use **Create Video**. Connect `VIDEO` to **Topaz API: Video Upscale (own key)** under **Topaz API → Video**.
-2. Select **Proteus**, leave `parameters` on **Auto**, choose **2x source** and leave `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**, so check both settings before running.
+2. Select **Proteus** in the model menu, or click [**Help me choose a model**](#models) → **Clean up everyday footage** → **Apply model**. Choose **2x source** and leave `parameters` on **Auto** and `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**.
 3. Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow. Check the estimate, expected size, frame rate, frame count and duration.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
@@ -160,13 +160,23 @@ For a prompt-guided video, choose **Astra 2 (creative)** and describe the scene 
 
 ## Models
 
+Click **Help me choose a model** on either upscale node. Pick a goal and click **Apply model** to use the recommendation. Press **Esc** to leave the node unchanged. The guide works without a key and spends no credits. You can still choose any model from the full `model` menu.
+
+Switching models can reset model-specific controls, including prompts. Your scale or resolution, credit limit and `estimate_only` setting stay the same. If a model setting is wired to another node, the guide keeps the connection and explains why it can't switch.
+
 ### Images
+
+The guide compares all three models at your current scale. It uses the same dimensions and batch size as the [local estimate](#image-upscale), including manual entries. **Over limit** means the estimate exceeds your `max_credits` setting.
+
+<img src="docs/images/model-guide.png" width="650" alt="Image model guide showing Standard 2 and Wonder 4 at one credit per image. Bloom 2 would cost three credits per image and exceed this workflow's limit.">
 
 Choose **Standard 2** when you want to preserve the source. Adjust `sharpen`, `denoise` and `fix_compression` independently. **Wonder 4** handles restoration automatically. **Bloom 2** can invent details. Raise `creativity` to allow larger changes and keep the `seed` fixed when comparing prompts.
 
 ### Video
 
-Start with **Proteus** for general cleanup or **Starlight 2.7** for heavy restoration. The pack includes all 12 Precision variants, 1440p output and ProRes 422 HQ export. If you only need a new frame rate, skip to [frame interpolation](#frame-interpolation).
+Start with **Proteus** for general cleanup, **Iris** for faces, **Gaia CG** for animation or **Starlight 2.7** for heavy restoration. [Estimate credits](#video-credit-estimates) again after changing models.
+
+Choose **Change only the frame rate** in the guide to keep the source dimensions. It keeps your [interpolation](#frame-interpolation) model or enables **Apollo** if interpolation was off. Check the target `fps` before running.
 
 #### Generative
 

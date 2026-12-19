@@ -78,6 +78,35 @@ ENCODERS = {
 ENCODER_MAX_SIDE = {"H264": 4096}
 
 
+def _model_guide():
+    # Keep the short list in task order, independent of the model menu and its default.
+    choices = [
+        ("prob-4", "Clean up everyday footage",
+         "A lower-cost first try for noise and compression. Start with Auto."),
+        ("iris-2", "Restore faces in soft footage",
+         "For heavily compressed footage, try Iris Low Quality in the model menu."),
+        ("gcg-5", "Upscale animation or computer graphics",
+         "Keep outlines and edges clean in cartoons and rendered scenes."),
+        ("sl-2.7", "Rebuild detail in damaged or AI video",
+         f"Usually costs more than Proteus. Maximum output of {MODEL_MAX_SIDE['sl-2.7']} px per side."),
+        ("slf-3", "Restore AI video faster",
+         "Skip manual sharpening and prioritize speed. Topaz bills per output frame."),
+        ("ast-2", "Reimagine details with a prompt",
+         f"Raise creativity for bigger changes. Up to {AST2_MAX_FRAMES_WITH_PROMPT:,} frames with a prompt "
+         f"or {AST2_MAX_FRAMES:,} without one."),
+    ]
+    allowed = ["off"] + [name for name, mid in INTERPOLATION.items() if mid in GENERATIVE_INTERPOLATION]
+    guide = []
+    for mid, goal, tip in choices:
+        item = dict(model=MODEL_NAMES[mid], goal=goal, tip=tip)
+        if mid in GENERATIVE_IDS:
+            item["allowed_interpolation"] = allowed
+        guide.append(item)
+    guide.append(dict(model=NO_UPSCALE, goal="Change only the frame rate",
+                      tip="Keep the source size. Set fps to the frame rate you want.", start_interpolation="Apollo"))
+    return guide
+
+
 def _model_options():
     sharp = lambda default, tip: io.Float.Input("sharpness", default=default, min=1.0, max=5.0, step=0.1, tooltip=tip)
     options = []
@@ -335,7 +364,8 @@ class TopazVideoUpscale(io.ComfyNode):
         return io.Schema(
             node_id="TopazAPIVideoUpscale",
             display_name="Topaz API: Video Upscale (own key)",
-            search_aliases=["topaz", "upscale", "super resolution", "starlight", "astra", "proteus", "frame interpolation"],
+            search_aliases=["topaz", "upscale", "super resolution", "starlight", "astra", "proteus", "iris", "gaia",
+                            "restore faces", "frame interpolation", "slow motion"],
             category="Topaz API/Video",
             description="Enhance or interpolate video in Topaz's cloud. Use Estimate credits for a connected MP4, "
                         "or enable estimate_only to get a quote for any VIDEO input. Paid runs check max_credits "
@@ -344,8 +374,10 @@ class TopazVideoUpscale(io.ComfyNode):
             inputs=[
                 io.Video.Input("video", tooltip="The shot to upscale, e.g. from Create Video."),
                 io.DynamicCombo.Input("model", options=_model_options(),
-                                      tooltip="Starlight / Astra: generative, best for AI video and heavy restoration, billed "
-                                              "per output frame. Precision models: classic enhancement, much cheaper."),
+                                      tooltip="Try Proteus for cleanup, Iris for faces or Gaia CG for animation. "
+                                              "Starlight and Astra can rebuild detail and are billed per output frame. "
+                                              "Use Help me choose a model for a recommendation.",
+                                      extra_dict={"topaz_guide": _model_guide()}),
                 io.Combo.Input("resolution", options=list(RESOLUTIONS), default="4K (2160p)",
                                tooltip="Output size, aspect kept. 4K/1440p/1080p set the short edge (long edge capped at "
                                        "the 16:9 width). Ignored for interpolation only."),

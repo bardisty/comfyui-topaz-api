@@ -29,7 +29,7 @@ ruff check --select F,E9 __init__.py topaz_api tests .github/scripts
 for f in web/*.js; do cp "$f" "/tmp/$(basename "$f" .js).mjs" && node --check "/tmp/$(basename "$f" .js).mjs"; done
 
 # Live estimate behavior (Node 22.12+)
-node --test tests/estimate.test.mjs
+node --test tests/*.test.mjs
 ```
 
 ## Node ids

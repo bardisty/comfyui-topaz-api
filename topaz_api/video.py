@@ -13,9 +13,10 @@ import comfy.utils
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from .client import _https, _json, api_key
+from .client import _https, _interrupted, _json, api_key
 
 API = "https://api.topazlabs.com/video"
+BALANCE_API = "https://api.topazlabs.com/account/v1/credits/balance"
 POLL_SECONDS = 10
 TIMEOUT_SECONDS = 3 * 3600
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
@@ -217,6 +218,84 @@ def build_request(video_meta, filters, resolution, encoder, compression):
     return body, (out_w, out_h, out_fps, container)
 
 
+def video_info(video, model, interpolation):
+    filters = build_filters(model, interpolation)
+    if not filters:
+        raise ValueError("Nothing to do: choose a model or turn on interpolation.")
+    w, h = video.get_dimensions()
+    fps, frames = float(video.get_frame_rate()), video.get_frame_count()
+    if not math.isfinite(fps) or min(w, h, fps, frames) <= 0:
+        raise ValueError("Cannot read the video's dimensions, frame rate or frame count.")
+    if filters[0]["model"] == "ast-2":
+        prompted = "prompt" in filters[0]
+        limit = AST2_MAX_FRAMES_WITH_PROMPT if prompted else AST2_MAX_FRAMES
+        if frames > limit:
+            raise ValueError("Astra 2%s takes at most %d frames; this video has %d."
+                             % (" with a prompt" if prompted else "", limit, frames))
+    return (w, h, fps, frames), filters
+
+
+def credit_range(response):
+    """Topaz returns [lower, upper]. Never treat a malformed quote as a free job."""
+    estimates = response.get("estimates") if isinstance(response, dict) else None
+    cost = estimates.get("cost") if isinstance(estimates, dict) else None
+    if (isinstance(cost, list) and len(cost) == 2 and all(type(n) is int for n in cost)
+            and 0 <= cost[0] <= cost[1]):
+        return tuple(cost)
+    return None
+
+
+def credit_text(cost):
+    if cost is None:
+        return "unavailable"
+    low, high = cost
+    if low == high:
+        return f"{low} credit" if low == 1 else f"{low} credits"
+    return f"{low}–{high} credits"
+
+
+def check_limit(max_credits):
+    if type(max_credits) is not int or max_credits < 0:
+        raise ValueError("max_credits must be a nonnegative integer.")
+
+
+def limit_warning(cost, max_credits):
+    if cost is None:
+        return "Topaz did not return a valid credit estimate."
+    if max_credits and cost[1] > max_credits:
+        return f"Topaz estimate of {credit_text(cost)} exceeds max_credits ({max_credits})."
+    return None
+
+
+async def estimate_report(session, body, max_credits):
+    # This path can create an estimate, never accept a request or transfer media.
+    created = await _json(session, "POST", API + "/", json=body)
+    cost = credit_range(created)
+    src, out = body["source"], body["output"]
+    slowmo = next((f["slowmo"] for f in body["filters"] if "slowmo" in f), 1)
+    duration = src["frameCount"] / src["frameRate"] * slowmo
+    frames = round(duration * out["frameRate"])
+    size = out["resolution"]
+    lines = [f"Topaz estimate: {credit_text(cost)}"]
+    if limit_warning(cost, max_credits):
+        lines.append(f"WARNING Over max_credits ({max_credits})." if cost else "WARNING No valid quote returned.")
+    if cost:
+        try:
+            account = await asyncio.wait_for(_json(session, "GET", BALANCE_API), timeout=5)
+            available = account.get("available_credits") if isinstance(account, dict) else None
+        except (RuntimeError, ValueError, aiohttp.ClientError, asyncio.TimeoutError):
+            available = None
+        if type(available) is not int:
+            lines.append("Could not check the available credit balance.")
+        elif available < cost[1]:
+            lines.append("WARNING Upper estimate exceeds available credits.")
+    lines.extend([
+        f"{size['width']}×{size['height']} @ {out['frameRate']:g} fps · ~{frames} frames · {duration:.2f} s",
+        "No video uploaded or credits reserved.",
+    ])
+    return "\n".join(lines)
+
+
 class TopazVideoUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -225,10 +304,10 @@ class TopazVideoUpscale(io.ComfyNode):
             display_name="Topaz API: Video Upscale (own key)",
             search_aliases=["topaz", "upscale", "super resolution", "starlight", "astra", "proteus", "frame interpolation"],
             category="Topaz API/Video",
-            description="Enhances a video with a Topaz model in Topaz's cloud, billed to your Topaz API account: Starlight "
-                        "and Astra (generative), the Precision models (Proteus, Rhea, Iris, Artemis, Gaia, Theia) and "
-                        "optional frame interpolation. The key comes from TOPAZ_API_KEY or <user dir>/topaz_api_key.txt. "
-                        "Topaz's file is saved to the output folder as delivered, without re-encoding.",
+            description="Enhance or interpolate video in Topaz's cloud. Use Estimate credits for a connected MP4, "
+                        "or enable estimate_only to get a quote for any VIDEO input. Paid runs check max_credits "
+                        "before upload and save Topaz's file without re-encoding it. The key comes from "
+                        "TOPAZ_API_KEY or <user dir>/topaz_api_key.txt.",
             inputs=[
                 io.Video.Input("video", tooltip="The shot to upscale, e.g. from Create Video."),
                 io.DynamicCombo.Input("model", options=_model_options(),
@@ -249,6 +328,12 @@ class TopazVideoUpscale(io.ComfyNode):
                 io.Int.Input("upload_crf", default=10, min=0, max=30, advanced=True,
                              tooltip="H.264 quality of the upload when the input video is not already an mp4 file "
                                      "(lower is better; 10 is visually lossless)."),
+                io.Int.Input("max_credits", default=0, min=0, max=1_000_000, optional=True,
+                             tooltip="Stop before reserving credits or uploading if the upper estimate exceeds this "
+                                     "per-video limit or is unavailable. 0 disables the check. Final billing may vary."),
+                io.Boolean.Input("estimate_only", default=False, optional=True, label_on="yes · estimate", label_off="no · paid",
+                                 tooltip="On: run this node for a quote only. Sends video metadata, settings and any "
+                                         "prompt to Topaz. Returns a report and blocks the video output. Other nodes can still run."),
             ],
             outputs=[io.Video.Output(display_name="video"),
                      io.String.Output(display_name="report", tooltip="The node's report as text (it also shows on the node after a run).")],
@@ -256,33 +341,43 @@ class TopazVideoUpscale(io.ComfyNode):
         )
 
     @classmethod
+    def fingerprint_inputs(cls, estimate_only=False, **kwargs):
+        # Refresh explicit quotes without forcing a second paid run on cache hits.
+        return float("nan") if estimate_only else None
+
+    @classmethod
     async def execute(cls, video: Input.Video, model, resolution, interpolation, encoder, compression, filename_prefix,
-                      upload_crf=10) -> io.NodeOutput:
-        filters = build_filters(model, interpolation)
-        if not filters:
-            raise ValueError("Nothing to do: choose a model or turn on interpolation.")
-        src_w, src_h = video.get_dimensions()
-        fps = float(video.get_frame_rate())
-        frames = video.get_frame_count()
-        if filters[0]["model"] == "ast-2":
-            limit = AST2_MAX_FRAMES_WITH_PROMPT if "prompt" in filters[0] else AST2_MAX_FRAMES
-            if frames > limit:
-                raise ValueError("Astra 2%s takes at most %d frames; this video has %d."
-                                 % (" with a prompt" if "prompt" in filters[0] else "", limit, frames))
+                      upload_crf=10, max_credits=0, estimate_only=False) -> io.NodeOutput:
+        check_limit(max_credits)
+        if type(estimate_only) is not bool:
+            raise ValueError("estimate_only must be a boolean.")
+        (src_w, src_h, fps, frames), filters = video_info(video, model, interpolation)
         key = api_key()
 
-        workdir = tempfile.mkdtemp(prefix="topaz_", dir=folder_paths.get_temp_directory())
-        try:
+        with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
+                                         ignore_cleanup_errors=True) as workdir:
             src_path = cls._upload_file(video, workdir, upload_crf)
             body, (out_w, out_h, out_fps, container) = build_request(
                 (src_w, src_h, fps, frames, os.path.getsize(src_path)), filters, resolution, encoder, compression)
             headers = {"X-API-Key": key, "accept": "application/json"}
             timeout = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=600)
             async with aiohttp.ClientSession(headers=headers, timeout=timeout, trust_env=True) as s:
+                if estimate_only:
+                    from comfy_execution.graph import ExecutionBlocker
+                    report = await estimate_report(s, body, max_credits)
+                    return io.NodeOutput(ExecutionBlocker(None), report, ui={"text": (report,)})
+
+                # Only this request's own quote can authorize its paid acceptance.
                 created = await _json(s, "POST", API + "/", json=body)
+                quote = credit_range(created)
+                warning = limit_warning(quote, max_credits)
+                if max_credits and warning:
+                    raise ValueError(f"{warning} No credits reserved or video uploaded.")
+                if _interrupted():
+                    raise comfy.model_management.InterruptProcessingException("Stopped before accepting the Topaz quote.")
                 rid = created["requestId"]
-                logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, filters %s",
-                             rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, filters)
+                logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
+                             rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
                 accepted = await _json(s, "PATCH", "%s/%s/accept" % (API, rid))
                 urls = accepted.get("urls") or []
                 if len(urls) != 1:
@@ -294,22 +389,20 @@ class TopazVideoUpscale(io.ComfyNode):
                 status = await cls._poll(s, rid)
                 out_path = os.path.join(workdir, "topaz." + container)
                 await cls._download(status["download"]["url"], out_path)
-        except BaseException:
-            shutil.rmtree(workdir, ignore_errors=True)
-            raise
-
-        full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
-            filename_prefix, folder_paths.get_output_directory(), out_w, out_h)
-        filename = "%s_%05d_.%s" % (name, counter, container)
-        final = os.path.join(full_dir, filename)
-        shutil.move(out_path, final)
-        shutil.rmtree(workdir, ignore_errors=True)
-        cost = (status.get("estimates") or {}).get("cost")
+            full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
+                filename_prefix, folder_paths.get_output_directory(), out_w, out_h)
+            filename = "%s_%05d_.%s" % (name, counter, container)
+            final = os.path.join(full_dir, filename)
+            shutil.move(out_path, final)
+        cost = credit_range(status) or quote
         report = "\n".join([
             " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
             "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
                 src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
-            "Topaz credit estimate: %s" % (cost if cost else "not reported"),
+            "Topaz credit estimate: " + credit_text(cost),
+            *([f"Initial estimate: {credit_text(quote)}"] if cost != quote else []),
+            *([f"WARNING Updated estimate exceeds max_credits ({max_credits}). Check Topaz for actual charges."]
+              if max_credits and cost and cost[1] > max_credits else []),
             "request %s" % rid,
             os.path.join(subfolder, filename),
         ])
@@ -351,7 +444,7 @@ class TopazVideoUpscale(io.ComfyNode):
         start = time.monotonic()
         last = None
         while time.monotonic() - start < TIMEOUT_SECONDS:
-            if comfy.model_management.processing_interrupted():
+            if _interrupted():
                 raise comfy.model_management.InterruptProcessingException(
                     "Stopped waiting for Topaz request %s. It keeps running and is billed; cancel it in the "
                     "Topaz dashboard if needed." % rid)

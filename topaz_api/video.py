@@ -12,10 +12,10 @@ import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
 from . import video_jobs
+from .account import credit_balance
 from .client import TopazHTTPError, _https, _interrupted, _json, api_key
 
 API = "https://api.topazlabs.com/video"
-BALANCE_API = "https://api.topazlabs.com/account/v1/credits/balance"
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
 
 GENERATIVE = [
@@ -278,14 +278,12 @@ async def estimate_report(session, body, max_credits):
         lines.append(f"WARNING Over max_credits ({max_credits})." if cost else "WARNING No valid quote returned.")
     if cost:
         try:
-            account = await asyncio.wait_for(_json(session, "GET", BALANCE_API), timeout=5)
-            available = account.get("available_credits") if isinstance(account, dict) else None
+            available = (await credit_balance(session))["available_credits"]
         except (RuntimeError, ValueError, aiohttp.ClientError, asyncio.TimeoutError):
-            available = None
-        if type(available) is not int:
             lines.append("Could not check the available credit balance.")
-        elif available < cost[1]:
-            lines.append("WARNING Upper estimate exceeds available credits.")
+        else:
+            if available < cost[1]:
+                lines.append("WARNING Upper estimate exceeds available credits.")
     lines.extend([
         f"{size['width']}×{size['height']} @ {out['frameRate']:g} fps · ~{frames} frames · {duration:.2f} s",
         "No video uploaded or credits reserved.",

@@ -9,7 +9,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import TopazAPIExtension, video, video_jobs, video_preview
+from topaz_api import TopazAPIExtension, account, video, video_jobs, video_preview
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
 
@@ -45,6 +45,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(video, "_interrupted", lambda: False)
     monkeypatch.setitem(sys.modules, "comfy_execution.graph", SimpleNamespace(ExecutionBlocker=lambda msg: "blocked"))
     monkeypatch.setattr(video, "_json", AsyncMock())
+    monkeypatch.setattr(account, "_json", video._json)
     monkeypatch.setattr(video.TopazVideoUpscale, "_put", AsyncMock(return_value="etag"))
     monkeypatch.setattr(video_jobs, "_interrupted", lambda: False)
     monkeypatch.setattr(video_jobs, "_json", video._json)
@@ -85,7 +86,7 @@ def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, t
     assert blocked == "blocked" and ui == {"text": (report,)}
     assert "5–8 credits" in report and "Over max_credits (6)" in report and "available credits" in report
     assert "2560×1440 @ 48 fps · ~480 frames · 10.00 s" in report
-    assert [c.args[1:] for c in video._json.await_args_list] == [("POST", video.API + "/"), ("GET", video.BALANCE_API)]
+    assert [c.args[1:] for c in video._json.await_args_list] == [("POST", video.API + "/"), ("GET", account.BALANCE_API)]
     assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
     video.TopazVideoUpscale._put.assert_not_awaited()
     video_jobs._download.assert_not_awaited()

@@ -1,25 +1,67 @@
-<h1 id="top" align="center"><img src="docs/images/banner.png" alt="Topaz API (own key)" width="100%"></h1>
+<h1 id="top" align="center">
+  <picture>
+    <source media="(max-width: 540px)" srcset="docs/images/banner-mobile.png">
+    <img src="docs/images/banner.png" alt="Topaz API for ComfyUI — Image and video upscaling with your own API key and Topaz credits" width="100%">
+  </picture>
+</h1>
 
 <p align="center">
-  <strong>Upscale images and video in ComfyUI with your own Topaz API key</strong><br>
-  <a href="#before-and-after">Results</a>&emsp;
-  <a href="#installation">Install</a>&emsp;
-  <a href="#your-api-key">API key &amp; balance</a>&emsp;
+  <strong>Upscale photos, restore video and change frame rates with your own Topaz credits.</strong><br>
+  Community nodes by <a href="https://github.com/bardisty">bardisty</a>, independent of Topaz Labs.
+</p>
+
+<p align="center">
+  <a href="#installation"><strong>Install</strong></a>&emsp;
+  <a href="#your-api-key">API key</a>&emsp;
   <a href="#topaz-api-image-upscale">Image</a>&emsp;
   <a href="#topaz-api-video-upscale">Video</a>&emsp;
   <a href="#recipes">Workflows</a>&emsp;
-  <a href="#job-metadata">Metadata</a>&emsp;
-  <a href="#models">Models</a>&emsp;
   <a href="#costs-and-limits">Costs</a>&emsp;
-  <a href="#duplicate-job-protection">Retries</a>&emsp;
-  <a href="#job-history">Job history</a>&emsp;
-  <a href="#credit-usage">Credit usage</a>&emsp;
-  <a href="#recovering-image-jobs">Recover images</a>&emsp;
-  <a href="#recovering-video-jobs">Recover video</a>&emsp;
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
-Upscale a photo or video to a [custom size](#custom-output-dimensions), restore a clip, or change its frame rate. Choose the nodes marked **(own key)** to run jobs in Topaz's cloud and pay with **Topaz credits**. ComfyUI's built-in Topaz nodes use Comfy credits.
+## Before and after
+
+<picture>
+  <source media="(max-width: 540px)" srcset="docs/images/falcon-detail-mobile.webp">
+  <img src="docs/images/falcon-detail.webp" width="100%" alt="Matching crops of the falcon before and after a 2× upscale with Wonder 4. The result shows finer feathers around the eye.">
+</picture>
+
+[Wonder 4](example_workflows/image-wonder.json) upscaled the falcon from [484 × 272](docs/images/falcon.png) to [968 × 544](docs/images/falcon-wonder-4.png) for **1 Topaz credit**, matching the estimate.
+
+<details>
+<summary>Compare the full images in ComfyUI for free</summary>
+
+1. Download the [original PNG](docs/images/falcon.png) and [upscaled PNG](docs/images/falcon-wonder-4.png) to your ComfyUI input folder.
+2. Open the [comparison workflow](example_workflows/compare-images.json) on GitHub and choose **Download raw file**. Drag the JSON onto the ComfyUI canvas with Nodes 2.0 enabled.
+3. Check that **Original** and **Upscaled** show the two files. Run the workflow and drag the divider across the eye. These built-in nodes work without a Topaz key or credits.
+
+To try the upscale yourself, load the original in the [Wonder 4 workflow](example_workflows/image-wonder.json). It uses the same 2× scale and one-credit limit as this example. Leave `estimate_only` on for a free estimate. Turn it off only when you're ready to spend credits.
+
+</details>
+
+<details>
+<summary>See six more examples from Topaz</summary>
+
+Open a preview and drag the divider. Each of these examples uses a different source.
+
+| [Standard 2][standard-view] for photo detail | [Wonder 4][wonder-view] for restoration | [Bloom 2][bloom-view] for creative detail |
+| :---: | :---: | :---: |
+| [![Macaw feathers before and after a 4× upscale][standard-thumb]][standard-view] | [![Family portrait before and after restoration][wonder-thumb]][wonder-view] | [![Dragon illustration before and after creative enhancement][bloom-thumb]][bloom-view] |
+| **[Proteus][proteus-view] for video cleanup** | **[Starlight 2.7][starlight-view] for AI video** | **[Starlight Fast 3][fast-view] for AI video** |
+| [![Underwater footage before and after Proteus][proteus-thumb]][proteus-view] | [![Spaceship scene before and after Starlight 2.7 at 4K][starlight-thumb]][starlight-view] | [![Period drama scene before and after Starlight Fast 3][fast-thumb]][fast-view] |
+
+</details>
+
+## How the nodes work
+
+- **Use your Topaz credits.** Choose the nodes marked **(own key)**. ComfyUI's built-in Topaz nodes use Comfy credits.
+- **Check the cost first.** Estimate an [image batch](#image-credit-estimates) or [video](#video-credit-estimates) and set a credit limit before you render.
+- **Try a short clip.** [Render a few seconds](#video-test-renders) to check motion and detail before paying for the full video.
+- **Recover your work.** Reopen completed jobs from [job history](#job-history) after a restart, even if the download stopped.
+
+<details>
+<summary>Compare image and video settings, outputs and recovery</summary>
 
 | | [Image Upscale](#topaz-api-image-upscale) | [Video Upscale](#topaz-api-video-upscale) |
 | --- | --- | --- |
@@ -29,23 +71,15 @@ Upscale a photo or video to a [custom size](#custom-output-dimensions), restore 
 | If you run again | [Reuses matching images](#duplicate-job-protection) in the same batch positions. | [Reuses a matching video](#duplicate-job-protection) and saves another copy. |
 | After a restart | Open [Retrieve Image](#recovering-image-jobs) for a single image or batch, or download a PNG from history. | Open [Retrieve Video](#recovering-video-jobs) from history to finish a download. |
 
-## Before and after
+[Models and presets](#models)&emsp; [Custom sizes](#custom-output-dimensions)&emsp; [Metadata](#job-metadata)&emsp; [Retries](#duplicate-job-protection)&emsp; [Credit usage](#credit-usage)
 
-Open a preview and drag the divider to compare the original with the result. These are **Topaz's own examples**, each with a different source.
-
-| [Standard 2][standard-view] for photo detail | [Wonder 4][wonder-view] for restoration | [Bloom 2][bloom-view] for creative detail |
-| :---: | :---: | :---: |
-| [![Macaw feathers before and after a 4× upscale][standard-thumb]][standard-view] | [![Family portrait before and after restoration][wonder-thumb]][wonder-view] | [![Dragon illustration before and after creative enhancement][bloom-thumb]][bloom-view] |
-| **[Proteus][proteus-view] for video cleanup** | **[Starlight 2.7][starlight-view] for AI video** | **[Starlight Fast 3][fast-view] for AI video** |
-| [![Underwater footage before and after Proteus][proteus-thumb]][proteus-view] | [![Spaceship scene before and after Starlight 2.7 at 4K][starlight-thumb]][starlight-view] | [![Period drama scene before and after Starlight Fast 3][fast-thumb]][fast-view] |
+</details>
 
 ## Before you install
 
 - **ComfyUI 0.47.4 or newer** includes the Python dependencies. Topaz runs the models, so you don't need a local Topaz app, model downloads or a dedicated GPU for these nodes.
 - **Rendering requires a Topaz account, an [API key](#your-api-key) and credits.** You can try the [image estimate workflow](example_workflows/image-estimate.json) without a key. Existing cloud credits work without a separate API subscription. Unlimited rendering in a Topaz app doesn't cover API jobs. [Topaz billing FAQ](https://developer.topazlabs.com/getting-started/faqs)
 - **Processing uploads your media**, settings and any prompt. Video estimates send metadata, settings and any prompt without uploading the video. Topaz says it [deletes source and output files seven days after processing](https://developer.topazlabs.com/getting-started/faqs). See [how the pack handles your data](SECURITY.md#api-keys).
-
-This is a community project. Topaz Labs doesn't make or support it.
 
 ## Installation
 
@@ -83,7 +117,7 @@ git clone https://github.com/bardisty/comfyui-topaz-api.git
 
 ### Check your key and balance
 
-Click **Check API key & balance** on any node in this pack, or open **Help → Topaz API: Check key and balance** from the ComfyUI menu. This works on an empty canvas. It checks the configured key with Topaz without queuing a workflow, uploading media or spending credits.
+Click **Check API key & balance** on any upscale or retrieval node in this pack. From an empty canvas, open **Help → Topaz API: Check key and balance**. Both options check the configured key with Topaz without queuing a workflow, uploading media or spending credits.
 
 **API key verified** means Topaz accepted the key. The dialog shows which key source ComfyUI used. Compare your estimate with **Available** credits. **Total** includes any credits already **Reserved** for other jobs. A valid key can have zero available credits. Click **Refresh** to check again. [Topaz credit balance](https://developer.topazlabs.com/reference/account/credits)
 
@@ -266,6 +300,7 @@ Find the [example workflows](example_workflows/) in ComfyUI's [Workflow Template
 
 | Image workflow | Use it for | Starting settings |
 | --- | --- | --- |
+| [Compare images](example_workflows/compare-images.json) | Inspect the [falcon example](#before-and-after) or two of your own files with a slider | Two local images in Nodes 2.0. No Topaz request. |
 | [Batch estimate](example_workflows/image-estimate.json) | Check a batch total without a file or API key | Three blank images, Wonder 4, 4×, `max_credits` **5**. Try 2× to get under the limit. |
 | [Standard 2](example_workflows/image-standard.json) | Enlarge a photo or graphic while keeping the original detail | 2×, `max_credits` **1**. Adjust sharpening, denoising or compression repair as needed. |
 | [Transparent PNG](example_workflows/image-transparent.json) | Keep the transparent background of a logo or cutout | Standard 2, 2×, `max_credits` **1**. Both image and mask are connected. |
@@ -596,7 +631,7 @@ Video Upscale takes ComfyUI's `VIDEO` type. If your loader returns `IMAGE` frame
 
 ## License
 
-Topaz API is licensed under [GPL-3.0-or-later](LICENSE), the same license as ComfyUI.
+Topaz API for ComfyUI is licensed under [GPL-3.0-or-later](LICENSE), the same license as ComfyUI.
 
 [Changelog](CHANGELOG.md) &emsp; [Contributing](CONTRIBUTING.md) &emsp; [Report a bug](https://github.com/bardisty/comfyui-topaz-api/issues/new/choose) &emsp; [Security](SECURITY.md)
 

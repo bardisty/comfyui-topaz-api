@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">
+  <title>Topaz API for ComfyUI</title>
+  <rect width="400" height="400" rx="84" fill="#060f20"/>
+  <g id="falcon">
+    <path fill="#ffb612" d="M54 180C36 161 39 132 62 119C76 96 111 81 162 80L370 77Q285 92 243 117Q301 108 359 108Q311 124 285 145L242 150L191 322H108L160 160L118 165C100 150 61 148 54 180Z"/>
+    <path fill="#fff19b" d="M54 180C36 161 39 132 62 119C76 96 111 81 162 80L370 77C257 93 167 119 75 145Q54 151 54 180Z"/>
+    <path fill="#ff7011" d="M121 282L234 176L191 322H108Z"/>
+    <path fill="#060f20" d="M76 120C97 118 109 100 147 101L123 111C119 136 99 140 88 124Z"/>
+  </g>
+</svg>

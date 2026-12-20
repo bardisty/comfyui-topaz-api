@@ -20,6 +20,7 @@ from topaz_api import (TopazAPIExtension, account, duplicates, history, metadata
                        video_clips, video_jobs, video_preview)
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
+EXAMPLES = Path(__file__).resolve().parents[1] / "example_workflows"
 
 
 @lru_cache
@@ -386,13 +387,22 @@ def test_delivered_dimensions_follow_playback_rotation(tmp_path):
     assert (info["width"], info["height"]) == (180, 320)
 
 
-def test_video_sample_example_starts_with_a_capped_quote():
-    file = Path(__file__).resolve().parents[1] / "example_workflows/video-test-render.json"
+def video_example(file):
     workflow = json.loads(file.read_text(encoding="utf-8"))
     node, = [n for n in workflow["nodes"] if n["type"] == "TopazAPIVideoUpscale"]
+    return node
+
+
+@pytest.mark.parametrize("file", sorted(EXAMPLES.glob("video-*.json")), ids=lambda file: file.stem)
+def test_video_examples_start_with_a_capped_quote(file):
+    node = video_example(file)
     settings = node["widgets_values_named"]
     assert settings["estimate_only"] is True and settings["max_credits"] > 0
     assert node["widgets_values"] == list(settings.values())
+
+
+def test_video_sample_example_quotes_seconds_two_to_five():
+    node = video_example(EXAMPLES / "video-test-render.json")
     assert node["widgets_values"][-3:] == ["Test clip", 2, 3]
 
 

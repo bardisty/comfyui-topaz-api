@@ -1,3 +1,4 @@
+import { titleMark } from "./branding.js";
 import { linked } from "./video_info.js";
 import { UUID } from "./video_jobs.js";
 
@@ -51,6 +52,7 @@ export function reviewCancellation(value, connected = false, onStatus) {
         border:1px solid var(--border-color,#555); border-radius:12px; box-shadow:0 14px 52px #0005 }
       .topaz-cancel::backdrop { background:#0007 }
       .topaz-cancel h2 { font:600 18px/1.3 system-ui; margin:0 0 6px }
+      ${titleMark(".topaz-cancel h2")}
       .topaz-cancel code { font-size:12px; opacity:.8; user-select:text }
       .topaz-cancel section { margin-top:16px; background:var(--comfy-input-bg,#333); padding:13px 15px; border-radius:8px }
       .topaz-cancel header,.topaz-cancel footer { display:flex; gap:8px; justify-content:space-between; align-items:center }

@@ -1,3 +1,4 @@
+import { titleMark } from "./branding.js";
 import { PresetError, PresetLibrary } from "./presets.js";
 import { downloadPreset, editPreset, settingsText } from "./preset_editor.js";
 
@@ -110,6 +111,7 @@ function showGuide(node, definition) {
       .topaz-guide [hidden] { display:none !important }
       .topaz-guide header { padding:18px 20px 12px }
       .topaz-guide h2 { margin:0 0 4px; font:600 19px/1.3 system-ui }
+      ${titleMark(".topaz-guide h2")}
       .topaz-guide .current,.topaz-guide .tip,.topaz-guide [role=status] { font-size:13px; opacity:.85 }
       .topaz-guide .choices { overflow-y:auto; overscroll-behavior:contain; padding:3px 16px; min-height:85px }
       .topaz-guide h3 { margin:12px 0 4px; padding:12px 12px 3px; font:600 14px/1.4 system-ui;

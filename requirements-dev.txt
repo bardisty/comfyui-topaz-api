@@ -3,5 +3,6 @@
 pytest
 hypothesis
 aiohttp  # ComfyUI ships it; the nodes import it
+av>=17.1.0  # ComfyUI ships PyAV. Exercise video-only remuxing with real media in tests.
 numpy
 Pillow

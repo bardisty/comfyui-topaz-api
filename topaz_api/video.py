@@ -11,7 +11,7 @@ import comfy.model_management
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from . import history, video_jobs, video_upload
+from . import history, video_audio, video_jobs, video_upload
 from .account import credit_balance
 from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key
 from .dimensions import OutputSizeError, custom_size, size_inputs
@@ -254,7 +254,7 @@ def aspect_warning(src_w, src_h, out_w, out_h):
         return "The target aspect ratio differs. Topaz may fit the video inside it and deliver a smaller size."
 
 
-def build_request(video_meta, filters, resolution, encoder, compression, output_width=0, output_height=0):
+def build_request(video_meta, filters, resolution, encoder, compression, output_width=0, output_height=0, audio="Copy"):
     src_w, src_h, fps, frames, size = video_meta
     video_upload.check_size(size)
     num = lambda x: int(x) if float(x).is_integer() else float(x)
@@ -266,8 +266,8 @@ def build_request(video_meta, filters, resolution, encoder, compression, output_
     out_fps = interp["fps"] if interp else fps
     venc, vprof, container = ENCODERS[encoder]
     out_w, out_h = output_size(src_w, src_h, filters[0]["model"], resolution, venc, output_width, output_height)
-    output = {"resolution": {"width": out_w, "height": out_h}, "frameRate": out_fps, "audioCodec": "AAC",
-              "audioTransfer": "Copy", "videoEncoder": venc, "videoProfile": vprof, "container": container}
+    output = {"resolution": {"width": out_w, "height": out_h}, "frameRate": out_fps, **video_audio.fields(audio),
+              "videoEncoder": venc, "videoProfile": vprof, "container": container}
     if venc != "ProRes":
         output["dynamicCompressionLevel"] = compression
     body = {"source": {"container": "mp4", "size": size, "duration": max(1, math.ceil(frames / fps)),
@@ -333,7 +333,7 @@ def output_timing(duration, fps, slowmo):
     return seconds, round(seconds * fps)
 
 
-async def estimate_report(session, body, max_credits, *, include_input=False):
+async def estimate_report(session, body, max_credits, *, include_input=False, source_audio=None):
     # This path can create an estimate, never accept a request or transfer media.
     created = await _json(session, "POST", API + "/", json=body)
     cost = credit_range(created)
@@ -359,8 +359,11 @@ async def estimate_report(session, body, max_credits, *, include_input=False):
                      f"{src['frameCount'] / src['frameRate']:.2f} s, {upload} prepared for upload")
     lines.extend([
         f"Expected: {size['width']}×{size['height']} @ {out['frameRate']:g} fps, ~{frames} frames, {duration:.2f} s",
+        *video_audio.request_details(body, source_audio),
         "No video uploaded or credits reserved.",
     ])
+    if not include_input and out["audioTransfer"] == "None":
+        lines.append("Quote uses the original MP4 size. Run with estimate_only for the size after audio removal.")
     source = src["resolution"]
     notice = aspect_warning(source["width"], source["height"], size["width"], size["height"])
     if notice:
@@ -375,11 +378,11 @@ def _api_session(key):
 
 
 async def _finish(session, rid, workdir, filename_prefix, *, entry, details=None, quote=None, max_credits=0,
-                  expected_size=None):
+                  expected_size=None, output=None, source_audio=None):
     path = os.path.join(workdir, "result")
     status = await video_jobs.receive(session, API, rid, path, recovering=details is None, entry=entry)
     try:
-        width, height, container = video_jobs.media_info(path)
+        width, height, container, delivered_audio = video_jobs.media_info(path)
         full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
             filename_prefix, folder_paths.get_output_directory(), width, height)
         filename = f"{name}_{counter:05d}_.{container}"
@@ -394,6 +397,7 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, details=None
         details = [f"Retrieved {width}×{height} {container.upper()} from an existing job. No new render submitted."]
     if expected_size and expected_size != (width, height):
         details.append(f"WARNING Requested {expected_size[0]}×{expected_size[1]}, received {width}×{height}.")
+    details.extend(video_audio.saved_details(delivered_audio, output, source_audio))
     cost = credit_range(status) or quote
     report = "\n".join([
         *details,
@@ -417,7 +421,7 @@ class TopazVideoUpscale(io.ComfyNode):
             node_id="TopazAPIVideoUpscale",
             display_name="Topaz API: Video Upscale (own key)",
             search_aliases=["topaz", "upscale", "super resolution", "starlight", "astra", "proteus", "iris", "gaia",
-                            "restore faces", "frame interpolation", "slow motion"],
+                            "restore faces", "frame interpolation", "slow motion", "remove audio", "mute"],
             category="Topaz API/Video",
             description="Enhance or interpolate video in Topaz's cloud. Connect Load Video for a local preview "
                         "of input and output dimensions and timing. Use Estimate credits for a connected MP4, "
@@ -453,6 +457,10 @@ class TopazVideoUpscale(io.ComfyNode):
                                  tooltip="On: run this node for a quote only. Sends video metadata, settings and any "
                                          "prompt to Topaz. Returns a report and blocks the video output. Other nodes can still run."),
                 *size_inputs(16384, video=True),
+                io.Combo.Input("audio", options=list(video_audio.OPTIONS), default="Copy", optional=True,
+                               tooltip="Copy keeps the upload's audio. Convert asks Topaz to change the codec. "
+                                       "Remove strips audio locally before upload. For slow motion, check sync "
+                                       "or add retimed audio afterwards."),
             ],
             outputs=[io.Video.Output(display_name="video"),
                      io.String.Output(display_name="report", tooltip="The node's report as text (it also shows on the node after a run).")],
@@ -466,8 +474,10 @@ class TopazVideoUpscale(io.ComfyNode):
 
     @classmethod
     async def execute(cls, video: Input.Video, model, resolution, interpolation, encoder, compression, filename_prefix,
-                      upload_crf=10, max_credits=0, estimate_only=False, output_width=0, output_height=0) -> io.NodeOutput:
+                      upload_crf=10, max_credits=0, estimate_only=False, output_width=0, output_height=0,
+                      audio="Copy") -> io.NodeOutput:
         check_limit(max_credits)
+        video_audio.fields(audio)
         if type(estimate_only) is not bool:
             raise ValueError("estimate_only must be a boolean.")
         (src_w, src_h, fps, frames), filters = video_info(video, model, interpolation)
@@ -478,14 +488,17 @@ class TopazVideoUpscale(io.ComfyNode):
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                          ignore_cleanup_errors=True) as workdir:
             src_path = cls._upload_file(video, workdir, upload_crf)
+            if audio == "Remove":
+                src_path = await video_audio.remove(src_path, workdir)
             original = os.stat(src_path)
             body, (out_w, out_h, out_fps, _) = build_request(
                 (src_w, src_h, fps, frames, original.st_size), filters, resolution, encoder, compression,
-                output_width, output_height)
+                output_width, output_height, audio)
+            source_audio = () if audio == "Remove" else video_audio.probe(src_path)
             async with _api_session(key) as s:
                 if estimate_only:
                     from comfy_execution.graph import ExecutionBlocker
-                    report = await estimate_report(s, body, max_credits, include_input=True)
+                    report = await estimate_report(s, body, max_credits, include_input=True, source_audio=source_audio)
                     return io.NodeOutput(ExecutionBlocker(None), report, ui={"text": (report,)})
 
                 # Only this request's own quote can authorize its paid acceptance.
@@ -512,9 +525,11 @@ class TopazVideoUpscale(io.ComfyNode):
                     " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
                     "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
                         src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
+                    *video_audio.request_details(body, source_audio),
                 ]
                 return await _finish(s, rid, workdir, filename_prefix, entry=entry, details=details, quote=quote,
-                                     max_credits=max_credits, expected_size=(out_w, out_h))
+                                     max_credits=max_credits, expected_size=(out_w, out_h), output=body["output"],
+                                     source_audio=source_audio)
 
     @staticmethod
     async def _submit(session, rid, src_path, original, entry=None):

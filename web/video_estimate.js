@@ -3,7 +3,7 @@ import { linked, loadedFile, VideoInfo } from "./video_info.js";
 const { app } = window.comfyAPI.app;
 const NODE = "TopazAPIVideoUpscale";
 const vueNodes = () => app.extensionManager?.setting?.get?.("Comfy.VueNodes.Enabled");
-const panelHeight = 236;
+const panelHeight = 268;
 const height = () => panelHeight + (vueNodes() ? 0 : 12);
 
 // Never evaluate a workflow to get a quote. Only the native loader and unlinked
@@ -11,7 +11,7 @@ const height = () => panelHeight + (vueNodes() ? 0 : 12);
 export function previewData(node, file = loadedFile(node)) {
   if (!file?.toLowerCase().endsWith(".mp4")) return null;
   const data = { file, model: {}, interpolation: {} };
-  const fields = ["resolution", "output_width", "output_height", "encoder", "compression", "max_credits"];
+  const fields = ["resolution", "output_width", "output_height", "encoder", "compression", "max_credits", "audio"];
   const relevant = name => fields.includes(name) || /^(model|interpolation)(\.|$)/.test(name);
   if (node.inputs.some((input, j) => relevant(input.name) && linked(node, j))) return null;
   for (const { name, value } of node.widgets ?? []) {

@@ -11,6 +11,7 @@ import aiohttp
 import comfy.model_management
 import comfy.utils
 
+from . import video_audio
 from .client import TopazHTTPError, _https, _interrupted, _interruptible, _json
 
 POLL_SECONDS = 10
@@ -182,4 +183,4 @@ def media_info(path):
         stream = media.streams.video[0]
         brand = media.metadata.get("major_brand", "").strip()
         container = "mov" if brand == "qt" or stream.codec_context.name == "prores" else "mp4"
-        return stream.width, stream.height, container
+        return stream.width, stream.height, container, video_audio.tracks(media.streams.audio)

@@ -10,6 +10,7 @@ from aiohttp import web
 import folder_paths
 from comfy_api.latest import InputImpl
 
+from . import video_audio
 from .client import TopazHTTPError, api_key
 from .dimensions import OutputSizeError
 from .video import (ENCODERS, INTERPOLATION, MODEL_IDS, NO_UPSCALE, aspect_warning, build_request, check_frames,
@@ -61,8 +62,9 @@ def _source(name):
     with path.open("rb") as file, av.open(file, format=fmt, options={"protocol_whitelist": "none"}) as media:
         stream = media.streams.video[0]
         source = _metadata(stream, media.duration / av.time_base if media.duration else None)
+        audio = video_audio.tracks(media.streams.audio)
         source.update(size=os.fstat(file.fileno()).st_size, codec=getattr(stream.codec_context, "name", None),
-                      audio=bool(media.streams.audio))
+                      audio=bool(audio), audio_label=video_audio.label(audio))
         return source
 
 
@@ -87,7 +89,9 @@ def _expected(source, settings):
     duration, frames = source["duration"], None
     if duration and fps:
         duration, frames = output_timing(duration, fps, slowmo)
-    return dict(width=width, height=height, fps=fps, frames=frames, duration=duration)
+    audio = video_audio.fields(settings.get("audio", "Copy"))
+    return dict(width=width, height=height, fps=fps, frames=frames, duration=duration,
+                audio_label=video_audio.expected(audio, source.get("audio")))
 
 
 async def info(request):
@@ -102,10 +106,13 @@ async def info(request):
     result = {"source": source}
     if data.get("settings") is not None:
         try:
-            output = result["output"] = _expected(source, data["settings"])
-            notice = aspect_warning(source["width"], source["height"], output["width"], output["height"])
-            if notice:
-                result["warning"] = notice
+            settings = data["settings"]
+            output = result["output"] = _expected(source, settings)
+            notices = [aspect_warning(source["width"], source["height"], output["width"], output["height"])]
+            if settings["interpolation"] != "off":
+                notices.append(video_audio.sync_warning(output["audio_label"], settings["slowmo"]))
+            if any(notices):
+                result["warning"] = " ".join(filter(None, notices))
         except ValueError as exc:
             result["warning"] = str(exc)
         except (KeyError, TypeError, OverflowError):
@@ -124,16 +131,16 @@ def preview_request(data):
     meta, filters = video_info(InputImpl.VideoFromFile(str(path)), data["model"], data["interpolation"])
     body, _ = build_request((*meta, path.stat().st_size), filters, data["resolution"],
                             data["encoder"], data["compression"], data.get("output_width", 0),
-                            data.get("output_height", 0))
-    return body, limit
+                            data.get("output_height", 0), data.get("audio", "Copy"))
+    return body, limit, video_audio.probe(path)
 
 
 async def preview(request):
     if request.content_type != "application/json":
         raise web.HTTPUnsupportedMediaType()
     try:
-        body, limit = await asyncio.to_thread(preview_request, await request.json())
-    except (UploadSizeError, OutputSizeError) as exc:
+        body, limit, source_audio = await asyncio.to_thread(preview_request, await request.json())
+    except (UploadSizeError, OutputSizeError, video_audio.AudioError) as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RuntimeError):
         return web.json_response({"error": "Check the MP4 and settings, or run with estimate_only on for details."},
@@ -145,7 +152,7 @@ async def preview(request):
     try:
         async with aiohttp.ClientSession(headers={"X-API-Key": key, "accept": "application/json"},
                                          timeout=aiohttp.ClientTimeout(total=30), trust_env=True) as session:
-            report = await estimate_report(session, body, limit)
+            report = await estimate_report(session, body, limit, source_audio=source_audio)
     except TopazHTTPError as exc:
         return web.json_response({"error": f"Topaz declined the estimate (HTTP {exc.status}). Check the key and settings."},
                                  status=502)

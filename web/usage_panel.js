@@ -275,7 +275,7 @@ const markup = `
     }
     @media (max-width:620px) {
       .usage-view .selectors { grid-template-columns:repeat(2,minmax(0,1fr)) }
-      .usage-view .model { grid-column:1/-1 }
+      .usage-view .selectors .model-filter { grid-column:1/-1 }
       .usage-view .dates { grid-template-columns:1fr }
       .usage-view .dates label { grid-template-columns:3em minmax(0,1fr) }
       .usage-view .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 0; padding:12px 0 }
@@ -305,12 +305,18 @@ const markup = `
   </style>
   <fieldset class="controls" aria-label="Filter credit usage">
     <div class="selectors">
-      <select class="period" aria-label="Submission dates">
-        <option value="1">Today</option><option value="7" selected>Last 7 days</option>
-        <option value="all">All history</option><option value="custom">Custom dates</option>
-      </select>
-      <select class="media" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
-      <select class="model" aria-label="Model"><option value="">All models</option></select>
+      <span class="select-wrap">
+        <select class="period" aria-label="Submission dates">
+          <option value="1">Today</option><option value="7" selected>Last 7 days</option>
+          <option value="all">All history</option><option value="custom">Custom dates</option>
+        </select>
+      </span>
+      <span class="select-wrap">
+        <select class="media" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
+      </span>
+      <span class="select-wrap model-filter">
+        <select class="model" aria-label="Model"><option value="">All models</option></select>
+      </span>
     </div>
     <div class="dates" hidden>
       <label>From <input class="start" type="date"></label><label>To <input class="end" type="date"></label>

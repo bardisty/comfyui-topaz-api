@@ -420,6 +420,15 @@ const markup = `
       touch-action:manipulation; box-sizing:border-box;
       border-radius:6px; color:inherit; border:1px solid var(--border-color,#666); background:var(--comfy-input-bg,#333) }
     .topaz-history :is(button,select,summary) { cursor:pointer }
+    .topaz-history .select-wrap { position:relative; display:grid; min-width:0 }
+    @media (forced-colors:none) {
+      .topaz-history .select-wrap select { appearance:none; padding-inline:12px 34px; text-overflow:ellipsis }
+      .topaz-history .select-wrap::after {
+        content:""; pointer-events:none; position:absolute; top:50%; inset-inline-end:14px;
+        width:8px; height:8px; box-sizing:border-box; border:solid currentColor; border-width:0 2px 2px 0;
+        transform:translateY(-70%) rotate(45deg); opacity:.8 }
+      .topaz-history .select-wrap:has(:disabled)::after { opacity:.5 }
+    }
     @media (hover:hover) and (pointer:fine) {
       .topaz-history :is(button:enabled:not([aria-disabled=true]),summary):hover { background:var(--comfy-input-bg-hover,#8883) }
       .topaz-history.show-usage footer .export:enabled:hover { opacity:.86 }
@@ -472,7 +481,7 @@ const markup = `
     @media (max-width:620px) {
       .topaz-history { padding:12px }
       .topaz-history input { flex-basis:100% }
-      .topaz-history select { flex:1 }
+      .topaz-history .filters .select-wrap { flex:1 }
       .topaz-history summary { grid-template-columns:1.4fr 1fr 14px; gap:5px 8px }
       .topaz-history summary::after { grid-area:1/3/3 }
       .topaz-history .cost { text-align:left; font-size:13px }
@@ -499,8 +508,12 @@ const markup = `
     <div class="history-view">
       <div class="filters">
         <input type="search" placeholder="Search model, ID, size or filename" aria-label="Search jobs">
-        <select class="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
-        <select class="status" aria-label="Status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="stopped">Stopped or expired</option></select>
+        <span class="select-wrap">
+          <select class="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
+        </span>
+        <span class="select-wrap">
+          <select class="status" aria-label="Status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="stopped">Stopped or expired</option></select>
+        </span>
       </div>
       <div class="jobs"></div>
       <div class="batch"></div>

@@ -44,8 +44,9 @@ test("Open Retrieve Image includes just the requested jobs and a connected previ
   assert.equal(workflow, undefined);
   openImages(app, [image.id]);
   assert.deepEqual(workflow.nodes.map(n => n.type), ["TopazAPIRetrieveImage", "PreviewImage"]);
-  assert.deepEqual(workflow.nodes[0].widgets_values_named, { process_id: image.id });
-  assert.deepEqual(workflow.nodes[0].widgets_values, [image.id]);
+  assert.deepEqual(workflow.nodes[0].inputs, [{ name: "mask", type: "MASK", link: null, shape: 7 }]);
+  assert.deepEqual(workflow.nodes[0].widgets_values_named, { process_id: image.id, crop_to_fill: false });
+  assert.deepEqual(workflow.nodes[0].widgets_values, [image.id, false]);
   assert.deepEqual(workflow.links, [[1, 1, 0, 2, 0, "IMAGE"]]);
 });
 
@@ -103,7 +104,7 @@ test("image selection survives filtering and opens a batch in click order withou
   actions(1)["Select for batch"].onclick();
   find("input").value = image.id;
   find("input").oninput();
-  assert.ok(actions(0)["Download PNG"]);
+  assert.match(actions(0)["Download PNG"].title, /original mask/);
   actions(0)["Select for batch"].onclick();
   assert.ok(actions(0)["Deselect #2"]);
   const batch = find(".batch").children.at(-1);

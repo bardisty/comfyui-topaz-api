@@ -146,6 +146,30 @@ def test_repeated_ids_preserve_slots_but_count_each_original_job_once(monkeypatc
     assert "Original Topaz credits: 4" in report
 
 
+def test_mixed_downloads_keep_native_transparency_and_promote_opaque_frames(monkeypatch):
+    def png(img, **kwargs):
+        buffer = BytesIO()
+        img.save(buffer, format="PNG", **kwargs)
+        return buffer.getvalue()
+
+    palette = Image.new("P", (3, 2))
+    palette.putpalette([10, 20, 30])
+    files = [
+        png(Image.new("RGB", (3, 2), (255, 0, 0))),
+        png(Image.new("RGBA", (3, 2), (0, 255, 0, 127))),
+        png(Image.new("RGBA", (3, 2), (0, 0, 255, 255))),
+        png(palette, transparency=0),
+    ]
+    monkeypatch.setattr(image, "_json", AsyncMock(return_value={"status": "complete", "download_url": SECRET}))
+    monkeypatch.setattr(image, "_fetch_png", AsyncMock(side_effect=files))
+    pixels, report, _ = retrieve("first,second,third,fourth,second")
+    assert pixels.shape == (5, 2, 3, 4) and "RGBA" in report
+    np.testing.assert_allclose(pixels[:, 0, 0] * 255, [
+        [255, 0, 0, 255], [0, 255, 0, 127], [0, 0, 255, 255], [10, 20, 30, 0], [0, 255, 0, 127],
+    ])
+    assert image._fetch_png.await_count == 4
+
+
 def test_size_mismatch_names_the_job_and_does_not_return_a_partial_batch(monkeypatch):
     monkeypatch.setattr(image, "_json", AsyncMock(return_value={"status": "complete"}))
     monkeypatch.setattr(image, "_download", AsyncMock(side_effect=[np.zeros((5, w, 3), np.uint8) for w in (8, 9)]))

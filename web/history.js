@@ -56,8 +56,10 @@ export function openImages(app, ids) {
     nodes: [
       {
         id: 1, type: "TopazAPIRetrieveImage", pos: [140, 175], size: [430, 200], flags: {}, order: 0, mode: 0,
-        inputs: [], outputs: [{ name: "image", type: "IMAGE", links: [1] }, { name: "report", type: "STRING", links: null }],
-        properties: { cnr_id: "topaz-api" }, widgets_values: [value], widgets_values_named: { process_id: value },
+        inputs: [{ name: "mask", type: "MASK", link: null, shape: 7 }],
+        outputs: [{ name: "image", type: "IMAGE", links: [1] }, { name: "report", type: "STRING", links: null }],
+        properties: { cnr_id: "topaz-api" }, widgets_values: [value, false],
+        widgets_values_named: { process_id: value, crop_to_fill: false },
       },
       {
         id: 2, type: "PreviewImage", pos: [660, 175], size: [320, 320], flags: {}, order: 1, mode: 0,
@@ -140,7 +142,9 @@ function details(job, panel) {
   } else if (canRetrieveImage(job)) {
     actions.append(button("Open Retrieve Image", () => panel.retrieve("image", [job.id])));
     if (job.status === "complete") {
-      actions.append(button("Download PNG", () => panel.request({ action: "download", seq: job.seq }, job.id)));
+      const png = button("Download PNG", () => panel.request({ action: "download", seq: job.seq }, job.id));
+      png.title = "Download the file from Topaz. For transparency, open Retrieve Image and connect the original mask.";
+      actions.append(png);
     }
     const pick = button("", () => panel.toggle(job.seq));
     labelSelection(pick, [...panel.selected].indexOf(job.seq) + 1);

@@ -72,7 +72,8 @@ def test_crop_is_opt_in_and_part_of_recovery_identity(model):
 
 def test_boundaries_and_cap_before_upload(monkeypatch):
     assert image.plan_batch((2, 2000, 3000, 3), "Standard 2", 2, 2) == (6000, 4000, 2)
-    for shape in [(1, 200, 16001, 3), (1, 9000, 9000, 3), (1, 20, 20, 4), (0, 5, 5, 3)]:
+    assert image.plan_batch((2, 2000, 3000, 4), "Standard 2", 2, 2) == (6000, 4000, 2)
+    for shape in [(1, 200, 16001, 3), (1, 9000, 9000, 4), (1, 20, 20, 2), (1, 20, 20, 5), (0, 5, 5, 3)]:
         with pytest.raises(ValueError):
             image.plan_batch(shape, "Standard 2", 2, 0)
     for scale in (0, 7, True):

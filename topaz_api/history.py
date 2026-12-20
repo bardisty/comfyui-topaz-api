@@ -146,6 +146,15 @@ def match(scope, kind, fingerprint):
                           (scope, kind, fingerprint)).fetchone()
 
 
+def image_matches(scope):
+    """Keep the newest record per fingerprint, including terminal failures, just like match()."""
+    with _database() as db:
+        rows = db.execute("""SELECT fingerprint, id, created, status, low, high FROM jobs
+                             WHERE owner=? AND kind='image' AND fingerprint IS NOT NULL
+                             ORDER BY seq DESC LIMIT ?""", (scope, LIMIT)).fetchall()
+        return {row["fingerprint"]: row for row in reversed(rows)}
+
+
 async def originals(key, kind, ids):
     """Recover the original choices when available, using the same profile as record()."""
     if enabled():

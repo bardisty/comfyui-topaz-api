@@ -48,6 +48,8 @@ New entries include a local HMAC-SHA256 fingerprint of the request and media, ke
 
 The running ComfyUI process also keeps up to 4,096 recent matches for six days, including when history is disabled. These contain fingerprints, job IDs, timestamps and optional credit estimates. Restarting clears the in-memory matches. Without a saved history entry, the next run can submit a new paid job.
 
+While processing an image batch, the node keeps a temporary copy of the current profile and key's image matches from history and memory. This protects later images if earlier submissions fill either store. Removing history during a run leaves this copy available to that batch. Reusing a job does not restore a removed history entry.
+
 Anyone who can use the same ComfyUI profile and key can view and remove its entries, check status and retrieve results. ComfyUI profiles are a convenience on trusted servers. Restrict access to the server and its user directory. Hiding the account balance leaves job costs visible.
 
 Opening the panel, filtering and removing entries are local operations. Refreshing status sends one stored job ID to Topaz. Download PNG requests a download link on the host, fetches the PNG without the API key and returns the file to the browser. Opening a retrieval workflow copies the selected image or video IDs into it. Remove the IDs before sharing that workflow.

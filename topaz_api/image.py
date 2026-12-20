@@ -347,6 +347,7 @@ class TopazImageUpscale(io.ComfyNode):
 
         alpha = source_alpha(mask, batch, image)
         key = api_key()
+        snapshot = await duplicates.image_snapshot(key) if batch > 1 else None
         progress = comfy.utils.ProgressBar(batch * 100)
         ids, costs, warnings, items = [], [], [], []
         used = reused = 0
@@ -357,7 +358,7 @@ class TopazImageUpscale(io.ComfyNode):
                     _check_interrupt()
                     data = _png(frame, None if alpha is None else alpha[index])
                     token = duplicates.image_fingerprint(key, render_version, endpoint, fields, index, data)
-                    async with duplicates.claim(key, "image", token, _check_interrupt) as job:
+                    async with duplicates.claim(key, "image", token, _check_interrupt, snapshot=snapshot) as job:
                         new = not job.id
                         if new:
                             if max_credits and used + each > max_credits:

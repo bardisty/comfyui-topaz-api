@@ -7,7 +7,7 @@ import threading
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import comfy.utils
 from comfy_api.latest import io
@@ -70,19 +70,53 @@ class Match:
 
 
 # Keep short-term protection even when history is disabled or a save fails.
+_RECENT_LIMIT = 4096
+_RECENT_TTL = 6 * 86400
+_HISTORY_ERROR = ("Could not check Topaz job history for duplicates. Check the ComfyUI user "
+                  "directory and retry. No new job was submitted.")
 _recent = OrderedDict()
 _active = set()
 _lock = threading.Lock()
 
 
-async def _lookup(scope, kind, fingerprint):
-    if not history.enabled():
-        return Match()
-    try:
-        row = await asyncio.to_thread(history.match, scope, kind, fingerprint)
-    except (sqlite3.Error, OSError):
-        raise RuntimeError("Could not check Topaz job history for duplicates. Check the ComfyUI user "
-                           "directory and retry. No new job was submitted.") from None
+@dataclass
+class ImageSnapshot:
+    scope: bytes
+    saved: dict[bytes, sqlite3.Row] | None
+    recent: dict[bytes, Match]
+
+
+async def image_snapshot(key):
+    """An early submission can evict the next image's match from either bounded store."""
+    scope = history.execution_scope(key)
+    saved = {}
+    if history.enabled():
+        try:
+            saved = await asyncio.to_thread(history.image_matches, scope)
+        except (sqlite3.Error, OSError):
+            # Cached IDs can still be retrieved. Block any attempt to submit on a cache miss.
+            saved = None
+    cutoff = time.time() - _RECENT_TTL
+    with _lock:
+        recent = {fp: replace(job) for (owner, kind, fp), job in _recent.items()
+                  if owner == scope and kind == "image" and job.created > cutoff}
+    return ImageSnapshot(scope, saved, recent)
+
+
+async def _lookup(scope, kind, fingerprint, snapshot):
+    if snapshot is not None and snapshot.saved is None:
+        raise RuntimeError(_HISTORY_ERROR)
+    row = None
+    if history.enabled():
+        try:
+            row = await asyncio.to_thread(history.match, scope, kind, fingerprint)
+        except (sqlite3.Error, OSError):
+            raise RuntimeError(_HISTORY_ERROR) from None
+    # Prefer a live result, including a newer failure or a concurrent submission.
+    if row is None and snapshot is not None and snapshot.scope == scope and kind == "image":
+        if fingerprint in snapshot.recent:
+            return snapshot.recent[fingerprint]
+        row = snapshot.saved.get(fingerprint)
     if row is None:
         return Match()
     if not row["id"]:
@@ -96,7 +130,7 @@ async def _lookup(scope, kind, fingerprint):
 
 
 @asynccontextmanager
-async def claim(key, kind, fingerprint, check):
+async def claim(key, kind, fingerprint, check, *, snapshot=None):
     """Serialize identical runs even when ComfyUI parks prompts on different event loops."""
     token = (history.execution_scope(key), kind, fingerprint)
     waited = False
@@ -110,8 +144,8 @@ async def claim(key, kind, fingerprint, check):
         waited = True
         await asyncio.sleep(0.5)
     try:
-        if job is None or time.time() - job.created >= 6 * 86400:
-            job = await _lookup(*token)
+        if job is None or time.time() - job.created >= _RECENT_TTL:
+            job = await _lookup(*token, snapshot)
         if waited and not job.id:
             raise RuntimeError("An identical submission ended without a reusable ID. Check Topaz before retrying.")
         check()
@@ -121,5 +155,5 @@ async def claim(key, kind, fingerprint, check):
             _active.remove(token)
             if job and job.id:
                 _recent[token] = job
-                if len(_recent) > 4096:
+                if len(_recent) > _RECENT_LIMIT:
                     _recent.popitem(last=False)

@@ -35,7 +35,7 @@ def request_id(value):
     return value.lower()
 
 
-def announce(rid, width, height):
+def announce(rid, width, height, *, reused=False):
     # Parked prompts can share a server. Never broadcast an ID or use another prompt's client_id.
     try:
         from comfy_execution.utils import get_executing_context
@@ -48,6 +48,8 @@ def announce(rid, width, height):
         for _, prompt_id, _, extra, *_ in running:
             if prompt_id == context.prompt_id and extra.get("client_id"):
                 event = {"node_id": context.node_id, "request_id": rid, "width": width, "height": height}
+                if reused:
+                    event["reused"] = True
                 workflow = (extra.get("extra_pnginfo") or {}).get("workflow") or {}
                 if isinstance(workflow, dict) and isinstance(workflow.get("id"), str):
                     event["workflow_id"] = workflow["id"]
@@ -68,6 +70,8 @@ async def _poll(session, api, rid, recovering, entry=None):
     while True:
         status = await _json(session, "GET", f"{api}/{rid}/status", retry_get=True, required_field="status",
                              timeout=aiohttp.ClientTimeout(total=60, sock_connect=30))
+        if status.get("requestId", rid) != rid:
+            raise RuntimeError("Topaz returned a different request ID.")
         state = status["status"].strip().lower()
         if entry and state != last:
             await entry.observe(status)

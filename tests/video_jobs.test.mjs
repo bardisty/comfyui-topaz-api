@@ -48,6 +48,33 @@ test("corrupt or disabled storage does not block manual retrieval", () => {
   }
 });
 
+test("a reused request is identified on the node without making it a new browser recent", async () => {
+  store.clear();
+  let announce, report;
+  const node = {
+    comfyClass: "TopazAPIVideoUpscale", size: [430, 300],
+    addDOMWidget(name, type, box, options) { report = options.getValue; return {}; },
+    computeSize() { return this.size; }, setSize() {},
+  };
+  api.addEventListener = (name, callback) => { if (name === "topaz-video-request") announce = callback; };
+  window.comfyAPI.app = { app: {
+    graph: { getNodeById: () => node },
+    registerExtension: extension => extension.setup(),
+  } };
+  globalThis.document = { createElement: () => ({
+    style: {}, addEventListener() {}, append() {}, appendChild() {}, replaceChildren() {},
+  }) };
+  globalThis.requestAnimationFrame = () => {};
+  await import("../web/reports.js");
+  announce({ detail: { ...request, reused: true } });
+  assert.match(report(), /Reusing an existing job/);
+  assert.ok(report().includes(request.request_id));
+  assert.deepEqual(recent(), []);
+  announce({ detail: request });
+  assert.doesNotMatch(report(), /Reusing/);
+  assert.equal(recent()[0].id, request.request_id);
+});
+
 test("choosing a request only fills the ID, clearing history keeps that choice", () => {
   store.clear();
   const picker = {

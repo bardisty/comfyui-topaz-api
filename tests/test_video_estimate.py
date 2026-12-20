@@ -12,7 +12,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import TopazAPIExtension, account, history, video, video_audio, video_jobs, video_preview
+from topaz_api import TopazAPIExtension, account, duplicates, history, video, video_audio, video_jobs, video_preview
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
 
@@ -62,6 +62,157 @@ def setup(tmp_path, monkeypatch):
 
 def run(settings, **options):
     return asyncio.run(video.TopazVideoUpscale.execute(**settings, **options))
+
+
+@pytest.fixture
+def render(setup):
+    # Real request, upload and recovery paths with a new ID for every POST.
+    ids = iter([RID, "bc713dc8-b345-426f-bcdc-dfb731d015da", "fe61f7d7-3553-435a-bafb-1166d94ef7fd"])
+
+    async def respond(session, method, url, **kwargs):
+        if method == "POST":
+            assert "render_version" not in kwargs["json"]
+            return {"requestId": next(ids), "estimates": {"cost": [2, 4]}}
+        if method == "PATCH":
+            return {"urls": ["https://storage/upload"]} if url.endswith("/accept") else {}
+        if url == account.BALANCE_API:
+            return {"available_credits": 10}
+        assert method == "GET" and url.endswith("/status")
+        return {"status": "complete", "download": {"url": "https://storage/download"}}
+
+    video._json.side_effect = respond
+    video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(b"result")
+    return setup
+
+
+def test_video_restart_reuses_exact_upload_with_new_name_and_limit(render, tmp_path):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"first clip")
+    run(dict(render, video=Clip(str(source))))
+    duplicates._recent.clear()
+    video._json.reset_mock()
+    renamed = source.rename(tmp_path / "renamed.mp4")
+    settings = dict(render, filename_prefix="video/another", video=Clip(str(renamed)))
+    _, report, data, _ = run(settings, max_credits=1)
+    assert "Reused" in report and "2–4 credits" in report and "WARNING" not in report
+    assert [call.args[1:] for call in video._json.await_args_list] == [("GET", f"{video.API}/{RID}/status")]
+    assert len(history.entries(history.owner("local-test-key", "default"))) == 1
+    doc = json.loads(data)
+    assert doc["operation"] == "upscale" and doc["items"] == [dict(id=RID, model="Proteus", reused=True)]
+    assert doc["requested"]["width"] == 2560 and doc["credits"]["estimated_max"] == 4
+    video.video_upload._put.assert_awaited_once()
+    # Same path, size, dimensions and frame count, different bytes.
+    renamed.write_bytes(b"other clip")
+    assert not json.loads(run(settings)[2])["items"][0]["reused"]
+    assert video.video_upload._put.await_count == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"render_version": 1}, {"audio": "Convert to AAC"}, {"compression": "High"},
+    {"output_width": 1920}, {"model": {"model": "Gaia CG", "parameters": "Auto"}},
+])
+def test_new_render_settings_require_a_fresh_quote_and_match_independently(render, change):
+    run(render)
+    settings = dict(render, **change)
+    with pytest.raises(ValueError, match="max_credits"):
+        run(settings, max_credits=3)
+    video.video_upload._put.assert_awaited_once()
+    new = json.loads(run(settings, max_credits=4)[2])["items"][0]
+    assert new["id"] != RID and not new["reused"]
+    duplicates._recent.clear()
+    for options, expected in [(settings, new["id"]), (render, RID)]:
+        item = json.loads(run(options)[2])["items"][0]
+        assert item["reused"] and item["id"] == expected
+    assert video.video_upload._put.await_count == 2
+
+
+def test_simultaneous_identical_video_runs_accept_only_one_job(render):
+    async def run_both():
+        return await asyncio.gather(*(video.TopazVideoUpscale.execute(**render) for _ in range(2)))
+
+    results = asyncio.run(run_both())
+    assert sorted(json.loads(result[2])["items"][0]["reused"] for result in results) == [False, True]
+    video.video_upload._put.assert_awaited_once()
+    assert [call.args[1] for call in video._json.await_args_list] == ["POST", "PATCH", "PATCH", "GET", "GET"]
+
+
+@pytest.mark.parametrize("status", ["requested", "accepted", "expired", "failed", "canceled", "unknown"])
+def test_matching_video_never_resubmits_on_unavailable_result(render, status):
+    run(render)
+    video._json.reset_mock()
+    video._json.side_effect = None
+    video._json.return_value = {"status": status}
+    for _ in range(2):
+        duplicates._recent.clear()
+        with pytest.raises(RuntimeError, match="render_version") as error:
+            run(render)
+        assert RID in str(error.value)
+    assert [call.args[1] for call in video._json.await_args_list] == ["GET", "GET"]
+    video.video_upload._put.assert_awaited_once()
+
+
+def test_ambiguous_video_upload_requeues_as_retrieval(render):
+    video.video_upload._put.side_effect = [(403, None)]
+    with pytest.raises(RuntimeError, match=RID):
+        run(render)
+    duplicates._recent.clear()
+    video._json.reset_mock()
+    _, report, _, _ = run(render)
+    assert "Reused" in report
+    assert [call.args[1] for call in video._json.await_args_list] == ["GET"]
+    video.video_upload._put.assert_awaited_once()
+
+
+def test_video_write_failure_stops_before_acceptance_and_allows_retry(render, monkeypatch):
+    with monkeypatch.context() as patch:
+        def fail(*args):
+            raise OSError()
+
+        patch.setattr(history.Job, "_insert", fail)
+        with pytest.raises(RuntimeError, match="No job was accepted"):
+            run(render)
+    assert [c.args[1] for c in video._json.await_args_list] == ["POST"]
+    video.video_upload._put.assert_not_awaited()
+    assert not duplicates._recent
+    run(render)
+    video.video_upload._put.assert_awaited_once()
+
+
+def test_video_duplicate_after_audio_removal_across_restart(render, sound_clip):
+    settings = dict(render, video=Clip(str(sound_clip)), audio="Remove")
+    run(settings)
+    duplicates._recent.clear()
+    assert "Reused" in run(settings)[1]
+    video.video_upload._put.assert_awaited_once()
+
+
+def test_video_id_mismatch_never_downloads_or_replaces_existing_job(render):
+    run(render)
+    video._json.reset_mock()
+    video_jobs._download.reset_mock()
+    video._json.side_effect = None
+    video._json.return_value = {"status": "complete", "requestId": "other", "download": {"url": "private"}}
+    with pytest.raises(RuntimeError, match="matching video job"):
+        run(render)
+    video_jobs._download.assert_not_awaited()
+    assert [c.args[1] for c in video._json.await_args_list] == ["GET"]
+
+
+def test_estimate_neither_checks_nor_records_matching_video(render, monkeypatch):
+    run(render)
+    video._json.reset_mock()
+    monkeypatch.setattr(duplicates, "video_fingerprint", AsyncMock(side_effect=AssertionError("unexpected read")))
+    assert run(render, estimate_only=True)[0] == "blocked"
+    assert [call.args[1] for call in video._json.await_args_list] == ["POST", "GET"]
+    assert len(history.entries(history.owner("local-test-key", "default"))) == 1
+
+
+def test_video_stop_while_checking_file_prevents_quote_and_upload(render, monkeypatch):
+    monkeypatch.setattr(video, "_interrupted", lambda: True)
+    with pytest.raises(video.comfy.model_management.InterruptProcessingException):
+        run(render)
+    video._json.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
 
 
 @pytest.fixture
@@ -181,6 +332,7 @@ def test_capped_run_requires_valid_range(setup, cost, tmp_path):
 
 
 @pytest.mark.parametrize("options", [{"max_credits": -1}, {"max_credits": False}, {"max_credits": 1.5},
+                                     {"render_version": -1}, {"render_version": True}, {"render_version": 1.5},
                                      {"estimate_only": 0}, {"estimate_only": "false"}, {"audio": None},
                                      {"audio": ["Remove"]}, {"audio": "raw"}])
 def test_invalid_controls_fail_before_request(setup, options):
@@ -313,8 +465,11 @@ def test_paid_request_accepts_same_id_at_limit_and_preserves_uncapped_workflows(
 
 
 def test_interrupt_while_quoting_does_not_reserve_credits(setup, monkeypatch):
-    video._json.return_value = {"requestId": "stopped", "estimates": {"cost": [1, 2]}}
-    monkeypatch.setattr(video, "_interrupted", lambda: True)
+    async def interrupt(*args, **kwargs):
+        monkeypatch.setattr(video, "_interrupted", lambda: True)
+        return {"requestId": "stopped", "estimates": {"cost": [1, 2]}}
+
+    video._json.side_effect = interrupt
     with pytest.raises(video.comfy.model_management.InterruptProcessingException):
         run(setup, max_credits=2)
     assert video._json.await_count == 1

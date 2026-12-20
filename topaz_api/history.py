@@ -43,7 +43,7 @@ def install_profiles(server):
     global _multi_user
     from comfy.cli_args import args
     _multi_user = args.multi_user
-    if not _multi_user or not enabled():
+    if not _multi_user:
         return
 
     @web.middleware
@@ -88,6 +88,14 @@ def _executing_profile():
     return None
 
 
+def execution_scope(key):
+    profile = _executing_profile()
+    if not profile:
+        raise RuntimeError("Could not identify the ComfyUI profile for duplicate protection. "
+                           "Queue the workflow from a signed-in profile.")
+    return owner(key, profile)
+
+
 @contextmanager
 def _database():
     directory = Path(folder_paths.get_user_directory()) / "__topaz_api"
@@ -98,9 +106,14 @@ def _database():
             seq INTEGER PRIMARY KEY AUTOINCREMENT, owner BLOB NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
             created INTEGER NOT NULL, updated INTEGER NOT NULL, model TEXT, width INTEGER, height INTEGER,
             status TEXT NOT NULL, low INTEGER, high INTEGER, credits INTEGER, filename TEXT,
-            delivered_width INTEGER, delivered_height INTEGER, expires INTEGER, UNIQUE(owner, kind, id))""")
+            delivered_width INTEGER, delivered_height INTEGER, expires INTEGER, fingerprint BLOB,
+            UNIQUE(owner, kind, id))""")
         db.execute("CREATE INDEX IF NOT EXISTS recent ON jobs(owner, seq)")
         db.execute("DELETE FROM jobs WHERE created < ?", (_now() - DAYS * 86400000,))
+        # The DELETE holds the write lock while upgrading an existing database.
+        # Old jobs have no fingerprint and remain available for manual recovery.
+        if not any(row[1] == "fingerprint" for row in db.execute("PRAGMA table_info(jobs)")):
+            db.execute("ALTER TABLE jobs ADD COLUMN fingerprint BLOB")
         yield db
 
 
@@ -116,6 +129,13 @@ def entries(scope, remove=()):
                              credits, filename, delivered_width, delivered_height, expires
                              FROM jobs WHERE owner=? ORDER BY seq DESC LIMIT ?""", (scope, LIMIT))
         return [dict(row) for row in rows]
+
+
+def match(scope, kind, fingerprint):
+    with _database() as db:
+        return db.execute("""SELECT id, created, status, low, high FROM jobs
+                             WHERE owner=? AND kind=? AND fingerprint=? ORDER BY seq DESC LIMIT 1""",
+                          (scope, kind, fingerprint)).fetchone()
 
 
 async def originals(key, kind, ids):
@@ -154,13 +174,13 @@ class Job:
     id: str
     last: str = ""
 
-    def _insert(self, model, size, estimate):
+    def _insert(self, model, size, estimate, fingerprint):
         now = _now()
         with _database() as db:
             db.execute("""INSERT OR IGNORE INTO jobs
-                (owner, kind, id, created, updated, model, width, height, status, low, high)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                       (self.scope, self.kind, self.id, now, now, model, *size, self.last, *_bounds(estimate)))
+                (owner, kind, id, created, updated, model, width, height, status, low, high, fingerprint)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (self.scope, self.kind, self.id, now, now, model, *size, self.last, *_bounds(estimate), fingerprint))
             db.execute("""DELETE FROM jobs WHERE owner=? AND seq IN
                        (SELECT seq FROM jobs WHERE owner=? ORDER BY seq DESC LIMIT -1 OFFSET ?)""",
                        (self.scope, self.scope, LIMIT))
@@ -205,7 +225,7 @@ class Job:
         return await self.update(status, estimate=credit_range(data), expires=expiry)
 
 
-async def record(key, kind, job_id, model=None, size=(None, None), estimate=None, *, new=True):
+async def record(key, kind, job_id, model=None, size=(None, None), estimate=None, *, new=True, fingerprint=None):
     """Bookkeeping failures must never turn an accepted job into a failed workflow."""
     job = Job(b"", kind, job_id)
     if enabled():
@@ -215,7 +235,8 @@ async def record(key, kind, job_id, model=None, size=(None, None), estimate=None
                 job.scope = owner(key, profile)
                 if new:
                     job.last = "pending" if kind == "image" else "requested"
-                    await asyncio.to_thread(job._insert, model, size, estimate)
+                    await asyncio.to_thread(job._insert, model, size, estimate, fingerprint)
         except Exception:
             logging.warning("Could not save Topaz job history. Keep the job ID for recovery.")
+            job.scope = b""
     return job

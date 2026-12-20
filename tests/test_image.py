@@ -615,15 +615,63 @@ def test_submit_recovers_header_before_reading_body_and_distinguishes_rejection(
         asyncio.run(image._submit(session, "/enhance/async", {}, b"data"))
 
 
-def test_expired_id_requires_explicit_new_run(mock_batch):
+@pytest.mark.parametrize("code,age_days", [(410, 0), (404, 7)])
+def test_expired_id_requires_explicit_new_run(mock_batch, monkeypatch, code, age_days):
     run_batch()
-    image._poll.side_effect = image.TopazHTTPError("GET", "/status/one", 410, "gone")
-    with pytest.raises(RuntimeError, match="A new run may charge again"):
+    now = history._now() + age_days * 86400000
+    monkeypatch.setattr(history, "_now", lambda: now)
+    if age_days:
+        duplicates._recent.clear()
+    image._poll.side_effect = image.TopazHTTPError("GET", "/status/one", code, "PRIVATE")
+    with pytest.raises(RuntimeError, match="A new run may charge again") as error:
         run_batch()
-    assert mock_batch.await_count == 2
+    assert "PRIVATE" not in str(error.value) and mock_batch.await_count == 2
+    sibling, original = history.entries(history.execution_scope("test-key"))
+    assert original["status"] == "expired" and original["completed"] and original["credits"] == 1
+    assert sibling["status"] == "complete"
+    duplicates._recent.clear()
     image._poll.side_effect = None
-    run_batch()
+    assert "three\ntwo" in run_batch()[1]
     assert mock_batch.await_count == 3
+
+
+@pytest.mark.parametrize("code", [404, 410])
+def test_old_image_download_error_does_not_expire_match(mock_batch, monkeypatch, code):
+    run_batch()
+    now = history._now() + 8 * 86400000
+    monkeypatch.setattr(history, "_now", lambda: now)
+    duplicates._recent.clear()
+    image._download.side_effect = image.TopazHTTPError("GET", "/download/one", code, "PRIVATE")
+    with pytest.raises(RuntimeError, match="matching image one"):
+        run_batch()
+    duplicates._recent.clear()
+    image._download.side_effect = None
+    assert "one\ntwo" in run_batch()[1] and mock_batch.await_count == 2
+
+
+@pytest.mark.parametrize("size", [1, 2])
+def test_image_expired_by_retrieve_overrides_cached_match(mock_batch, size):
+    run_batch(size=size)
+    image._poll.side_effect = image.TopazHTTPError("GET", "/status/one", 410, "gone")
+    with pytest.raises(RuntimeError, match="not found or expired"):
+        asyncio.run(image.TopazRetrieveImage.execute("one"))
+    image._poll.side_effect = None
+    report = run_batch(size=size)[1]
+    assert ("three\ntwo" if size == 2 else "two") in report
+    assert mock_batch.await_count == size + 1
+
+
+def test_expired_row_cannot_discard_a_newer_unsaved_image(mock_batch, monkeypatch):
+    run_batch(size=1)
+    asyncio.run(history.Job(history.execution_scope("test-key"), "image", "one").update("expired"))
+    with monkeypatch.context() as patch:
+        def fail(*args):
+            raise OSError()
+
+        patch.setattr(history.Job, "_insert", fail)
+        assert "Could not save" in run_batch(size=1)[1]
+    assert "two" in run_batch(size=1)[1]
+    assert mock_batch.await_count == 2
 
 
 def test_new_id_survives_initial_status_not_found(mock_batch):

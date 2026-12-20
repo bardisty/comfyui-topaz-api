@@ -129,6 +129,12 @@ def _now():
     return time.time_ns() // 1000000
 
 
+def image_status_expired(code, created):
+    # The status endpoint only lists the last seven days. A recent 404 can
+    # mean the new process ID isn't visible yet. Download errors don't count.
+    return code == 410 or (code == 404 and created is not None and 0 < created <= _now() - 7 * 86400000)
+
+
 def entries(scope, remove=()):
     with _database() as db:
         if remove:
@@ -201,6 +207,21 @@ class Job:
             db.execute("""DELETE FROM jobs WHERE owner=? AND seq IN
                        (SELECT seq FROM jobs WHERE owner=? ORDER BY seq DESC LIMIT -1 OFFSET ?)""",
                        (self.scope, self.scope, LIMIT))
+
+    async def discard_quote(self):
+        """Remove only a video request known to have stopped before acceptance."""
+        if not self.scope or self.kind != "video":
+            return
+
+        def discard():
+            with _database() as db:
+                db.execute("""DELETE FROM jobs WHERE owner=? AND kind='video' AND id=?
+                              AND status='requested' AND completed=0""", (self.scope, self.id))
+
+        try:
+            await asyncio.to_thread(discard)
+        except (OSError, sqlite3.Error):
+            logging.warning("Could not remove unaccepted Topaz quote %s from job history.", self.id)
 
     def _update(self, status, estimate, credits, expires, size, filename):
         # Only update an existing entry. A late response must not undo Clear history

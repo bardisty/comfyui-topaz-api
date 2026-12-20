@@ -20,6 +20,17 @@ from .dimensions import OutputSizeError, custom_size, size_inputs
 API = "https://api.topazlabs.com/video"
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
 
+# Only explicit refusals of /accept release a saved ID. A timeout, conflict
+# or failure after acceptance can still leave a billable job at Topaz.
+_ACCEPT_REFUSALS = {
+    400: "Check the video settings",
+    401: "Check your API key",
+    402: "Add credits",
+    403: "Check your account permissions",
+    404: "Check your Topaz account",
+    429: "Wait for the rate limit to clear",
+}
+
 GENERATIVE = [
     ("Starlight 2.7", "sl-2.7", "sharpness_int"),
     ("Starlight Precise 2.6", "slp-2.6", "sharpness"),
@@ -454,6 +465,23 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, started, pla
                          ui={**ui.PreviewVideo([result]).as_dict(), "text": (report,)})
 
 
+async def _save_quote(key, rid, model, size, quote, token):
+    """Persist the recovery ID before sending the billable request."""
+    save = asyncio.create_task(history.record(key, "video", rid, model, size, quote, fingerprint=token))
+    try:
+        entry = await asyncio.shield(save)
+    except asyncio.CancelledError:
+        # Canceling the prompt cannot stop SQLite's worker thread. Wait for
+        # the insert before removing the quote, or it could reappear later.
+        entry = await save
+        await entry.discard_quote()
+        raise
+    if history.enabled() and not entry.scope:
+        raise RuntimeError("Could not save the Topaz request ID for duplicate protection. "
+                           "Check the ComfyUI user directory. No job was accepted.")
+    return entry
+
+
 class TopazVideoUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -597,6 +625,7 @@ class TopazVideoUpscale(io.ComfyNode):
                         rid = video_jobs.request_id(job.id)
                         logging.info("Reusing matching Topaz request %s.", rid)
                         video_jobs.announce(rid, out_w, out_h, reused=True)
+                        entry = await history.record(key, "video", rid, new=False)
                     else:
                         # Only this request's own quote can authorize its paid acceptance.
                         created = await _json(s, "POST", API + "/", json=body)
@@ -611,23 +640,16 @@ class TopazVideoUpscale(io.ComfyNode):
                             raise RuntimeError("Topaz returned an invalid request ID. No job was accepted.") from None
                         logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
                                      rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
+                        entry = await _save_quote(key, rid, plan["model"], (out_w, out_h), quote, token)
                         job.remember(rid, quote)
-                    entry = await history.record(key, "video", rid, plan["model"], (out_w, out_h), job.estimate,
-                                                 new=not reused, fingerprint=token)
-                    if not reused:
-                        if history.enabled() and not entry.scope:
-                            job.id = ""
-                            raise RuntimeError("Could not save the Topaz request ID for duplicate protection. "
-                                               "Check the ComfyUI user directory. No job was accepted.")
-                        video_jobs.announce(rid, out_w, out_h)
-                        await cls._submit(s, rid, src_path, original, entry)
+                        await cls._submit(s, rid, src_path, original, entry, job=job, size=(out_w, out_h))
                     return await _finish(s, rid, workdir, filename_prefix, entry=entry, started=started, plan=plan,
                                          details=details, quote=job.estimate, reused=reused,
                                          max_credits=0 if reused else max_credits, expected_size=(out_w, out_h),
                                          output=body["output"], source_audio=source_audio)
 
     @staticmethod
-    async def _submit(session, rid, src_path, original, entry=None):
+    async def _submit(session, rid, src_path, original, entry=None, *, job=None, size=None):
         canceled = video_jobs.cancellation_event(rid)
 
         def check():
@@ -635,18 +657,23 @@ class TopazVideoUpscale(io.ComfyNode):
                 raise comfy.model_management.InterruptProcessingException(
                     f"Topaz accepted cancellation of request {rid}. Stopped uploading.")
             if _interrupted():
+                if stage == "preparation":
+                    raise comfy.model_management.InterruptProcessingException("Stopped before accepting the video.")
                 raise comfy.model_management.InterruptProcessingException(
                     f"Stopped uploading Topaz request {rid}. Check the request in Topaz before submitting again.")
 
-        stage = "acceptance"
+        stage = "preparation"
         try:
             with open(src_path, "rb") as source:
                 video_upload.check_source(source, original)
                 check()
-                accepted = await _json(session, "PATCH", f"{API}/{rid}/accept")
+                stage = "acceptance"
+                accepted = await _json(session, "PATCH", f"{API}/{rid}/accept", retry_429=False)
+                stage = "upload"
+                if size:
+                    video_jobs.announce(rid, *size)
                 if entry:
                     await entry.update("accepted")
-                stage = "upload"
                 results = await _interruptible(
                     video_upload.upload(source, original, accepted.get("urls"), rid, check), check)
             check()
@@ -656,14 +683,30 @@ class TopazVideoUpscale(io.ComfyNode):
             if entry:
                 await entry.update("submitted")
         except (comfy.model_management.InterruptProcessingException, asyncio.CancelledError):
-            logging.warning("Stopped during %s. Check Topaz request %s before submitting again.", stage, rid)
+            if stage != "preparation":
+                logging.warning("Stopped during %s. Check Topaz request %s before submitting again.", stage, rid)
             raise
         except video_upload.UploadError as exc:
+            if stage == "preparation":
+                raise RuntimeError(f"{exc} No job was accepted.") from None
             raise RuntimeError(f"{exc} Check request {rid} in Topaz before submitting again.") from None
         except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, AttributeError, TypeError) as exc:
+            if stage == "preparation":
+                raise RuntimeError("Could not open the prepared video. No job was accepted.") from None
+            if stage == "acceptance" and isinstance(exc, TopazHTTPError) and exc.status in _ACCEPT_REFUSALS:
+                stage = "rejected"
+                raise RuntimeError(f"Topaz refused video request {rid} (HTTP {exc.status}). "
+                                   f"{_ACCEPT_REFUSALS[exc.status]} and queue again with the same render_version "
+                                   "for a fresh quote.") from None
             code = f" (HTTP {exc.status})" if isinstance(exc, TopazHTTPError) else ""
             raise RuntimeError(f"Topaz {stage} could not be confirmed{code}. Check request {rid} in Topaz. "
                                "If processing started, use Retrieve Video. Resubmitting may charge twice.") from None
+        finally:
+            if stage in ("preparation", "rejected"):
+                if job:
+                    job.id = ""
+                if entry:
+                    await entry.discard_quote()
 
     @staticmethod
     def _upload_file(video, workdir, crf):

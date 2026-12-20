@@ -279,6 +279,30 @@ def test_local_storage_disabled_or_broken_does_not_break_jobs(monkeypatch, _hist
     asyncio.run(run())
 
 
+def test_refresh_only_expires_images_on_confirmed_status_loss(monkeypatch):
+    async def run():
+        async with app(monkeypatch, [404, 410, 404, 410]) as (browser, calls):
+            job = await history.record(KEY, "image", "one")
+            await job.update("complete", credits=2)
+            row, = history.entries(SCOPE)
+            cutoff = row["created"] + 7 * 86400000
+            monkeypatch.setattr(history, "_now", lambda: cutoff - 1)
+            assert await post(browser, "refresh", seq=row["seq"], code=502) == {"error": "gone"}
+            monkeypatch.setattr(history, "_now", lambda: cutoff)
+            assert await post(browser, "download", seq=row["seq"], code=502) == {"error": "gone"}
+            assert history.entries(SCOPE) == [row]
+            await post(browser, "refresh", seq=row["seq"])
+            expired, = history.entries(SCOPE)
+            assert expired["status"] == "expired" and expired["completed"] and expired["credits"] == 2
+            await history.record(KEY, "image", "two")
+            recent = history.entries(SCOPE)[0]
+            await post(browser, "refresh", seq=recent["seq"])
+            assert history.entries(SCOPE)[0]["status"] == "expired"
+            assert len(calls) == 4
+
+    asyncio.run(run())
+
+
 def test_validation_and_upstream_errors_leave_last_observation_intact(monkeypatch):
     async def run():
         mismatch = {"requestId": "wrong", "status": "complete", "estimates": {"cost": [7, 8]}}

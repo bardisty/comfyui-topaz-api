@@ -156,7 +156,7 @@ New nodes and older workflows default to `estimate_only` **off**. A paid run che
 3. Compare **Source** and **Expected** in [Video info](#video-info). You can [set a custom size](#custom-output-dimensions) and [choose what happens to the audio](#video-audio). Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
-**If the run stops, keep the request ID.** Video Upscale shows it on the node and logs it before accepting the job. Once Topaz starts processing, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
+**If the run stops, keep the request ID.** Video Upscale logs the ID before asking Topaz to reserve credits and shows it on the node after acceptance. Once processing starts, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
 
 ### Video test renders
 
@@ -521,7 +521,11 @@ If a batch stopped before every image received an ID, only the submitted jobs ca
 <details>
 <summary>When can an image retry cost credits?</summary>
 
-If Topaz reports a matched image job is gone, the run stops. A later run can submit a replacement for a failed, canceled or expired image. Use Retrieve Image for mask adjustments. Identical requests in the same ComfyUI process wait for each other.
+If Image Upscale discovers an expired match, it stops. **Queue again with the same settings, image order and `render_version`** to replace the expired image and reuse the available results. Each replacement can cost credits. Failed, canceled or deleted images can also be replaced.
+
+Topaz keeps [seven days of image status history](https://developer.topazlabs.com/getting-started/errors). A missing status (HTTP 404) counts as expired only for a job recorded at least seven days ago. A status response of HTTP 410 confirms expiry immediately. A recent 404 or a failed download keeps the original ID for another attempt.
+
+Use Retrieve Image for mask adjustments. Identical requests in the same ComfyUI process wait for each other.
 
 For a new image job, the node requests cancellation if you stop while waiting for processing, the wait reaches three hours per image or Topaz quotes more than the remaining limit. Check the ComfyUI log for confirmation. Topaz may decline cancellation or charge for work already done. For a reused job, Stop only ends the local wait.
 
@@ -540,6 +544,10 @@ For a new image job, the node requests cancellation if you stop while waiting fo
 This example uses sample data. [Topaz estimates a full refund before processing starts](https://developer.topazlabs.com/reference/video/cancel-estimate/estimate-cancellation-outcome). Once processing begins, Topaz can charge for work already done and a cancellation fee. The final amounts can change while the job runs. If confirmation fails, check the job in Topaz before trying again.
 
 ### Recovering video jobs
+
+**If Topaz [refuses the credit reservation (HTTP 402)](https://developer.topazlabs.com/getting-started/errors)**, add credits and queue again with the same `render_version`. Video Upscale gets a fresh quote and checks `max_credits` again. You can also keep the same version if you stopped before the node sent the acceptance request.
+
+**If acceptance timed out or the connection dropped**, check the request ID in [Job history](#job-history) or the ComfyUI log. The node keeps that ID so a retry checks the existing request. Confirm its status with Topaz before choosing a new paid render.
 
 If ComfyUI stopped, restarted or lost the connection after upload, use **Topaz API: Retrieve Video (own key)** with the same Topaz account. This works even if you no longer have the source file. If Video Upscale finds a matching request but can't retrieve it, it stops without starting another paid render.
 

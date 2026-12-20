@@ -51,7 +51,12 @@ async def _action(scope, key, row, download):
             if entry.kind != "image" or row["status"] != "complete":
                 return _error("invalid")
             return await _download(api, entry)
-        data = await _json(api, "GET", url, retry_429=False, required_field="status")
+        try:
+            data = await _json(api, "GET", url, retry_429=False, required_field="status")
+        except TopazHTTPError as exc:
+            if entry.kind != "image" or not history.image_status_expired(exc.status, row["created"]):
+                raise
+            data = {"status": "expired"}
         id_field = "process_id" if entry.kind == "image" else "requestId"
         if not history.state(data["status"]) or data.get(id_field, entry.id) != entry.id:
             return _error("unavailable", 502)

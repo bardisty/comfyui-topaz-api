@@ -379,7 +379,8 @@ class TopazImageUpscale(io.ComfyNode):
                         else:
                             reused += 1
                             try:
-                                pixels, cost = await _retrieve(api, storage, job.id, progress, index, entry, matched=True)
+                                pixels, cost = await _retrieve(api, storage, job.id, progress, index, entry,
+                                                               matched=True, created=round(job.created * 1000))
                             except _JobFailed:
                                 job.id = ""
                                 raise
@@ -433,7 +434,7 @@ def _process_ids(value):
     return ids
 
 
-async def _retrieve(api, storage, pid, progress, index, entry, *, matched=False):
+async def _retrieve(api, storage, pid, progress, index, entry, *, matched=False, created=None):
     stage = "check status"
     try:
         # _wait can cancel a submitted job on Stop or timeout. Recovery is read-only.
@@ -446,14 +447,14 @@ async def _retrieve(api, storage, pid, progress, index, entry, *, matched=False)
         raise
     except TopazHTTPError as exc:
         if exc.status in (404, 410):
-            # 404 can mean a newly accepted job is not visible yet. Only a
-            # definitive 410 on the status endpoint invalidates a matching ID.
-            if matched and stage == "check status" and exc.status == 410:
+            if stage == "check status" and history.image_status_expired(exc.status, created):
                 await entry.update("expired")
-                raise _JobFailed(f"Topaz no longer has job {pid}. A new run may charge again.") from None
+                if matched:
+                    raise _JobFailed(f"Topaz image {pid} has expired. A new run may charge again. "
+                                     "Keep the same render_version to reuse other available images.") from None
             if matched:
-                raise RuntimeError(f"Could not retrieve matching image {pid}. Check the job in Topaz. "
-                                   "Choose an unused render_version only for a new paid batch.") from None
+                raise RuntimeError(f"Could not retrieve matching image {pid}. Check the job in Topaz "
+                                   "and retry with the same render_version.") from None
             raise RuntimeError("Image not found or expired. Check the process ID and Topaz account.") from None
         hint = " Check the key and account." if exc.status in (401, 403) else ""
         raise RuntimeError(f"Could not {stage} (HTTP {exc.status}).{hint}") from None
@@ -516,9 +517,10 @@ class TopazRetrieveImage(io.ComfyNode):
                         apply_alpha(output[index, ..., 3], alpha[index], crop_to_fill)
                     progress.update_absolute((index + 1) * 100)
                     continue
+                row = originals.get(pid, {})
                 entry = await history.record(key, "image", pid, new=False)
                 try:
-                    pixels, cost = await _retrieve(api, storage, pid, progress, index, entry)
+                    pixels, cost = await _retrieve(api, storage, pid, progress, index, entry, created=row.get("created"))
                     height, width, _ = pixels.shape
                     await entry.update("complete", credits=cost, size=(width, height))
                     output = _add_image(output, pixels, index, len(ids), alpha, crop_to_fill)
@@ -529,7 +531,6 @@ class TopazRetrieveImage(io.ComfyNode):
                                        "No new job submitted.") from None
                 positions[pid] = index
                 costs.append(cost)
-                row = originals.get(pid, {})
                 items.append(dict(id=pid, model=row.get("model"), estimated_credits=row.get("low"),
                                   reported_credits=cost, reused=True))
                 progress.update_absolute((index + 1) * 100)

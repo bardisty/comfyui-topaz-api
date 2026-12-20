@@ -103,20 +103,27 @@ async def image_snapshot(key):
     return ImageSnapshot(scope, saved, recent)
 
 
-async def _lookup(scope, kind, fingerprint, snapshot):
+async def _lookup(scope, kind, fingerprint, snapshot, recent):
     if snapshot is not None and snapshot.saved is None:
+        if recent:
+            return recent
         raise RuntimeError(_HISTORY_ERROR)
     row = None
     if history.enabled():
         try:
             row = await asyncio.to_thread(history.match, scope, kind, fingerprint)
         except (sqlite3.Error, OSError):
+            if recent:
+                return recent
             raise RuntimeError(_HISTORY_ERROR) from None
     # Prefer a live result, including a newer failure or a concurrent submission.
     if row is None and snapshot is not None and snapshot.scope == scope and kind == "image":
-        if fingerprint in snapshot.recent:
-            return snapshot.recent[fingerprint]
+        recent = recent or snapshot.recent.get(fingerprint)
         row = snapshot.saved.get(fingerprint)
+    # Refresh and Retrieve Image can expire a cached ID. Only trust a terminal
+    # state for that same ID: a newer in-memory submission may have failed to save.
+    if recent and (row is None or row["id"] != recent.id):
+        return recent
     if row is None:
         return Match()
     if not row["id"]:
@@ -144,8 +151,10 @@ async def claim(key, kind, fingerprint, check, *, snapshot=None):
         waited = True
         await asyncio.sleep(0.5)
     try:
-        if job is None or time.time() - job.created >= _RECENT_TTL:
-            job = await _lookup(*token, snapshot)
+        if job and time.time() - job.created >= _RECENT_TTL:
+            job = None
+        if job is None or kind == "image":
+            job = await _lookup(*token, snapshot, job)
         if waited and not job.id:
             raise RuntimeError("An identical submission ended without a reusable ID. Check Topaz before retrying.")
         check()

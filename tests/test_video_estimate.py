@@ -191,6 +191,98 @@ def test_ambiguous_video_upload_requeues_as_retrieval(render):
     video.video_upload._put.assert_awaited_once()
 
 
+@pytest.mark.parametrize("code,persist", [(402, True), (402, False), (429, True), (403, True)])
+def test_refused_video_acceptance_allows_a_fresh_quote_with_same_version(render, monkeypatch, code, persist):
+    scope = history.execution_scope("local-test-key")
+    if not persist:
+        monkeypatch.setenv("TOPAZ_API_DISABLE_HISTORY", "1")
+    announced = []
+    monkeypatch.setattr(video_jobs, "announce", lambda rid, *a, **kw: announced.append(rid))
+    respond = video._json.side_effect
+
+    async def refuse(session, method, url, **kwargs):
+        if url.endswith("/accept"):
+            assert kwargs["retry_429"] is False
+            if persist:
+                assert [row["id"] for row in history.entries(scope)] == [RID]
+            raise video.TopazHTTPError(method, url, code, "PRIVATE")
+        return await respond(session, method, url, **kwargs)
+
+    video._json.side_effect = refuse
+    with pytest.raises(RuntimeError, match=rf"{code}.*same render_version") as error:
+        run(render)
+    assert "PRIVATE" not in str(error.value)
+    if code == 402:
+        assert "Add credits" in str(error.value)
+    assert [call.args[1] for call in video._json.await_args_list] == ["POST", "PATCH"]
+    assert not announced and not duplicates._recent
+    if persist:
+        assert not history.entries(scope)
+    video._json.side_effect = respond
+    with pytest.raises(ValueError, match="max_credits"):
+        run(render, max_credits=3)
+    video.video_upload._put.assert_not_awaited()
+    item = json.loads(run(render, max_credits=4)[2])["items"][0]
+    assert not item["reused"] and item["id"] != RID and announced == [item["id"]]
+    video.video_upload._put.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure,error", [
+    ("stop", video.comfy.model_management.InterruptProcessingException),
+    ("source", RuntimeError), ("cancel", asyncio.CancelledError),
+])
+def test_video_stopped_before_acceptance_does_not_block_retry(render, monkeypatch, failure, error):
+    record = history.record
+
+    async def submit(patch):
+        prompt = asyncio.current_task()
+
+        async def stop(*args, **kwargs):
+            if failure == "cancel":
+                # The async prompt is canceled while the SQLite write is outstanding.
+                prompt.cancel()
+            entry = await record(*args, **kwargs)
+            if failure == "stop":
+                patch.setattr(video, "_interrupted", lambda: True)
+            elif failure == "source":
+                def changed(*args):
+                    raise video.video_upload.UploadError("Video changed.")
+                patch.setattr(video.video_upload, "check_source", changed)
+            return entry
+
+        patch.setattr(history, "record", stop)
+        await video.TopazVideoUpscale.execute(**render)
+
+    with monkeypatch.context() as patch, pytest.raises(error):
+        asyncio.run(submit(patch))
+    assert [call.args[1] for call in video._json.await_args_list] == ["POST"]
+    assert not history.entries(history.execution_scope("local-test-key")) and not duplicates._recent
+    assert not json.loads(run(render)[2])["items"][0]["reused"]
+
+
+@pytest.mark.parametrize("endpoint,code", [
+    ("/accept", 408), ("/accept", 409), ("/accept", 503), ("/accept", None), ("/complete-upload/", 402),
+])
+def test_uncertain_or_accepted_video_retries_only_read_status(render, endpoint, code):
+    respond = video._json.side_effect
+
+    async def fail(session, method, url, **kwargs):
+        if url.endswith(endpoint):
+            if code is None:
+                raise asyncio.TimeoutError()
+            raise video.TopazHTTPError(method, url, code, "PRIVATE")
+        return await respond(session, method, url, **kwargs)
+
+    video._json.side_effect = fail
+    with pytest.raises(RuntimeError, match=RID) as error:
+        run(render)
+    assert "PRIVATE" not in str(error.value)
+    duplicates._recent.clear()
+    video._json.reset_mock()
+    assert json.loads(run(render)[2])["items"][0]["reused"]
+    assert [call.args[1:] for call in video._json.await_args_list] == [("GET", f"{video.API}/{RID}/status")]
+
+
 def test_video_write_failure_stops_before_acceptance_and_allows_retry(render, monkeypatch):
     with monkeypatch.context() as patch:
         def fail(*args):
@@ -799,7 +891,7 @@ def test_ambiguous_upload_confirmation_recovers_by_id_without_another_submission
     ]
     with pytest.raises(RuntimeError, match="upload confirmation") as exc:
         run(setup, max_credits=2)
-    assert announcements == [(RID, 2560, 1440, 1)]
+    assert announcements == [(RID, 2560, 1440, 2)]
     assert RID in str(exc.value) and "Retrieve Video" in str(exc.value) and "secret" not in str(exc.value)
     assert not list(tmp_path.iterdir())
 

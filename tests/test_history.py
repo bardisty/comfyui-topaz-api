@@ -172,6 +172,29 @@ def test_late_updates_cannot_undo_cancellation_completion_or_clear(monkeypatch):
     asyncio.run(run())
 
 
+def test_only_confirmed_completions_survive_expiry_for_usage(monkeypatch):
+    async def run():
+        async with app(monkeypatch) as (browser, calls):
+            clip = await history.record(KEY, "video", RID, "Proteus", estimate=(1, 5))
+            await clip.observe({"status": "complete", "estimates": {"cost": [2, 4]}})
+            original, = history.entries(SCOPE)
+            recovered = await history.record(KEY, "video", RID, new=False)
+            await recovered.observe({"status": "expired", "estimates": {"cost": [0, 0]}})
+            image = await history.record(KEY, "image", "photo", estimate=(3, 3))
+            await image.observe({"status": "completed", "credits": 0})
+            await image.update("deleted")
+            pending = await history.record(KEY, "image", "unknown", estimate=(6, 6))
+            await pending.update("expired")
+
+            unknown, photo, video = (await post(browser))["jobs"]
+            assert not calls and not unknown["completed"]
+            assert photo["completed"] and photo["status"] == "deleted" and photo["credits"] == 0
+            assert video["completed"] and video["status"] == "expired"
+            assert video["created"] == original["created"] and (video["low"], video["high"]) == (2, 4)
+
+    asyncio.run(run())
+
+
 def test_history_limits_are_per_key_and_enforced_on_read(monkeypatch):
     monkeypatch.setattr(history, "LIMIT", 2)
     clock = 12345678
@@ -200,11 +223,19 @@ def test_upgrade_keeps_old_entries_manual_and_clears_saved_matches_with_history(
             delivered_width INTEGER, delivered_height INTEGER, expires INTEGER, UNIQUE(owner, kind, id))""")
         db.execute("""INSERT INTO jobs (owner, kind, id, created, updated, status)
                       VALUES (?, 'video', ?, ?, ?, 'complete')""", (SCOPE, RID, history._now(), history._now()))
+        db.executemany("""INSERT INTO jobs (owner, kind, id, created, updated, status, low, high, credits, filename)
+                          VALUES (?, ?, ?, ?, ?, 'expired', 3, 5, ?, ?)""", [
+            (SCOPE, "image", "free", history._now(), history._now(), 0, None),
+            (SCOPE, "video", "saved", history._now(), history._now(), None, "clip.mp4"),
+            (SCOPE, "video", "quoted", history._now(), history._now(), None, None),
+        ])
     db.close()
     token = b"private fingerprint"
     assert history.match(SCOPE, "video", token) is None
-    original, = history.entries(SCOPE)
-    assert original["id"] == RID
+    quoted, saved, free, original = history.entries(SCOPE)
+    assert not quoted["completed"] and saved["completed"] and free["completed"]
+    assert original["id"] == RID and original["completed"]
+    history.entries(SCOPE, [quoted["seq"], saved["seq"], free["seq"]])
     asyncio.run(history.record(KEY, "image", "new", fingerprint=token))
     match = history.match(SCOPE, "image", token)
     assert match["id"] == "new"

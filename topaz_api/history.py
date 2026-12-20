@@ -107,13 +107,21 @@ def _database():
             created INTEGER NOT NULL, updated INTEGER NOT NULL, model TEXT, width INTEGER, height INTEGER,
             status TEXT NOT NULL, low INTEGER, high INTEGER, credits INTEGER, filename TEXT,
             delivered_width INTEGER, delivered_height INTEGER, expires INTEGER, fingerprint BLOB,
+            completed INTEGER NOT NULL DEFAULT 0,
             UNIQUE(owner, kind, id))""")
         db.execute("CREATE INDEX IF NOT EXISTS recent ON jobs(owner, seq)")
         db.execute("DELETE FROM jobs WHERE created < ?", (_now() - DAYS * 86400000,))
         # The DELETE holds the write lock while upgrading an existing database.
         # Old jobs have no fingerprint and remain available for manual recovery.
-        if not any(row[1] == "fingerprint" for row in db.execute("PRAGMA table_info(jobs)")):
+        columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
+        if "fingerprint" not in columns:
             db.execute("ALTER TABLE jobs ADD COLUMN fingerprint BLOB")
+        if "completed" not in columns:
+            # Expiry can replace a successful status. A quote alone is not evidence of completion.
+            db.execute("ALTER TABLE jobs ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
+            db.execute("""UPDATE jobs SET completed=1 WHERE status='complete' OR
+                          (status IN ('expired','deleted') AND
+                           (credits IS NOT NULL OR delivered_width IS NOT NULL OR filename IS NOT NULL))""")
         yield db
 
 
@@ -126,7 +134,7 @@ def entries(scope, remove=()):
         if remove:
             db.executemany("DELETE FROM jobs WHERE owner=? AND seq=?", [(scope, seq) for seq in remove])
         rows = db.execute("""SELECT seq, kind, id, created, updated, model, width, height, status, low, high,
-                             credits, filename, delivered_width, delivered_height, expires
+                             credits, filename, delivered_width, delivered_height, expires, completed
                              FROM jobs WHERE owner=? ORDER BY seq DESC LIMIT ?""", (scope, LIMIT))
         return [dict(row) for row in rows]
 
@@ -189,14 +197,15 @@ class Job:
         # Only update an existing entry. A late response must not undo Clear history
         # or replace a terminal state with an earlier observation.
         with _database() as db:
-            db.execute("""UPDATE jobs SET updated=?, status=?, low=coalesce(?,low), high=coalesce(?,high),
+            db.execute("""UPDATE jobs SET updated=?, status=?, completed=(completed OR ?='complete'),
+                low=coalesce(?,low), high=coalesce(?,high),
                 credits=coalesce(?,credits), expires=coalesce(?,expires),
                 delivered_width=coalesce(?,delivered_width), delivered_height=coalesce(?,delivered_height),
                 filename=coalesce(?,filename)
                 WHERE owner=? AND kind=? AND id=? AND
                 (status=? OR status NOT IN ('complete','failed','canceled','expired','deleted','canceling')
                  OR ? IN ('expired','deleted') OR (status='canceling' AND ? IN ('canceled','complete','failed')))""",
-                       (_now(), status, *_bounds(estimate), _number(credits), _number(expires),
+                       (_now(), status, status, *_bounds(estimate), _number(credits), _number(expires),
                         *(size or (None, None)), filename, self.scope, self.kind, self.id, status, status, status))
 
     async def update(self, status, *, estimate=None, credits=None, expires=None, size=None, filename=None):
@@ -222,7 +231,8 @@ class Job:
         from .video import credit_range
         download = data.get("download")
         expiry = download.get("expiresAt") if isinstance(download, dict) else None
-        return await self.update(status, estimate=credit_range(data), expires=expiry)
+        estimate = None if status in ("expired", "deleted") else credit_range(data)
+        return await self.update(status, estimate=estimate, expires=expiry)
 
 
 async def record(key, kind, job_id, model=None, size=(None, None), estimate=None, *, new=True, fingerprint=None):

@@ -1,5 +1,6 @@
 import { reviewCancellation } from "./video_cancel.js";
 import { UUID } from "./video_jobs.js";
+import { createUsage } from "./usage_panel.js";
 
 const states = {
   requested: "Acceptance unconfirmed", accepted: "Awaiting upload", submitted: "Uploaded", pending: "Pending",
@@ -19,6 +20,7 @@ const errors = {
 };
 const pageSize = 30;
 const command = "TopazAPI.JobHistory";
+const usageCommand = "TopazAPI.CreditUsage";
 const date = ms => new Date(ms).toLocaleString();
 const size = (w, h) => w && h ? w + " × " + h : "Unknown";
 const estimate = job => job.low == null ? "Unknown" : job.low === job.high ? String(job.low) : job.low + "–" + job.high;
@@ -167,7 +169,7 @@ function download(blob, id) {
   setTimeout(() => URL.revokeObjectURL(link.href), 60000);
 }
 
-function showHistory() {
+function showHistory(showUsage = false) {
   if (document.querySelector("dialog.topaz-history[open]")) return;
   const dialog = element("dialog", "", "topaz-history");
   dialog.setAttribute("aria-labelledby", "topaz-history-title");
@@ -176,9 +178,37 @@ function showHistory() {
   const list = find(".jobs"), search = find("input"), kind = find(".kind"), status = find(".status");
   const controller = new AbortController();
   let jobs = [], limit = pageSize, busy = false;
+  let retention, updateUsage;
   const selected = new Set();
   const say = message => { find(".notice").textContent = message; };
   const reload = () => request({ action: "list" });
+
+  function updateHeader() {
+    find(".retention").textContent = retention ?
+      (showUsage ? "Local history for this profile and key. Up to " : "Last known status for up to ") +
+      retention.limit + " jobs over " + retention.days + " days." : "";
+  }
+
+  function switchView() {
+    find("#topaz-history-title").textContent = showUsage ? "Topaz credit usage" : "Topaz job history";
+    find(".switch").textContent = showUsage ? "Job history" : "Credit usage";
+    find(".reload").textContent = showUsage ? "Reload" : "Reload list";
+    find(".history-view").hidden = find(".clear").hidden = find(".count").hidden = showUsage;
+    find(".usage-view").hidden = find(".export").hidden = find(".usage-hint").hidden = !showUsage;
+    updateHeader();
+    if (showUsage && !updateUsage) {
+      updateUsage = createUsage(find(".usage-view"), find(".export"));
+      updateUsage(jobs, retention?.days);
+    }
+  }
+
+  function setHistory(data) {
+    jobs = data?.jobs ?? [];
+    retention = data && { days: data.days, limit: data.limit };
+    updateHeader();
+    updateUsage?.(jobs, retention?.days);
+    render();
+  }
 
   function updateSelection() {
     const active = new Map(jobs.filter(canRetrieveImage).map(job => [job.seq, job]));
@@ -279,6 +309,7 @@ function showHistory() {
     const messages = { list: "Loading history…", refresh: "Checking with Topaz…", remove: "Removing entries…", download: "Downloading image…" };
     say(messages[action]);
     find("fieldset").disabled = true;
+    find(".switch").disabled = true;
     try {
       const response = await window.comfyAPI.api.api.fetchApi("/topaz-api/history", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal,
@@ -293,19 +324,20 @@ function showHistory() {
       const data = await response.json();
       if (!dialog.open) return;
       if (!response.ok) {
-        if (["disabled", "key"].includes(data.error)) { jobs = []; render(); }
+        if (action === "list" || ["disabled", "key"].includes(data.error)) setHistory(null);
         say(Object.hasOwn(errors, data.error) ? errors[data.error] : errors.unavailable);
         return;
       }
       if (!Array.isArray(data.jobs)) throw new Error();
-      jobs = data.jobs;
-      find(".retention").textContent = "Last known status for up to " + data.limit + " jobs over " + data.days + " days";
-      render();
+      setHistory(data);
       say(action === "refresh" ? "Status updated." : action === "remove" ? "History updated." : "");
     } catch {
-      if (dialog.open) say("Couldn't reach job history. Check the ComfyUI connection and reload.");
+      if (dialog.open) {
+        if (action === "list") setHistory(null);
+        say("Couldn't reach job history. Check the ComfyUI connection and reload.");
+      }
     } finally {
-      find("fieldset").disabled = busy = false;
+      find("fieldset").disabled = find(".switch").disabled = busy = false;
       find(".clear").disabled = !jobs.length;
       if (focus && dialog.open) {
         const row = [...list.querySelectorAll("details")].find(r => r.dataset.seq === focus);
@@ -320,6 +352,8 @@ function showHistory() {
     render();
   }
   kind.onchange = status.onchange = search.oninput = filter;
+  find(".switch").onclick = () => { showUsage = !showUsage; switchView(); };
+  switchView();
   find(".close").onclick = () => dialog.close();
   find(".reload").onclick = reload;
   find(".clear").onclick = () => confirm(jobs.map(job => job.seq), true);
@@ -340,6 +374,9 @@ const markup = `
       font:14px/1.45 system-ui; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
       border:1px solid var(--border-color,#555); border-radius:12px; box-shadow:0 16px 56px #0005 }
     .topaz-history::backdrop,.topaz-history .confirm::backdrop { background:#0007 }
+    .topaz-history [hidden] { display:none !important }
+    .topaz-history .switch { font-size:13px }
+    .topaz-history .usage-hint { flex:1 1 190px; font-size:12px; opacity:.8 }
     .topaz-history .confirm { width:min(410px,92vw) }
     .topaz-history header,.topaz-history footer,.topaz-history .filters,.topaz-history .identifier,
     .topaz-history .actions { display:flex; align-items:center; gap:8px }
@@ -400,19 +437,28 @@ const markup = `
       .topaz-history .jobs { max-height:42vh }
     }
   </style>
-  <header><h2 id="topaz-history-title">Topaz job history</h2><button type="button" class="close" aria-label="Close">×</button></header>
+  <header>
+    <h2 id="topaz-history-title">Topaz job history</h2>
+    <button type="button" class="switch">Credit usage</button>
+    <button type="button" class="close" aria-label="Close">×</button>
+  </header>
   <div class="retention"></div>
   <fieldset>
-    <div class="filters">
-      <input type="search" placeholder="Search model, ID, size or filename" aria-label="Search jobs" autofocus>
-      <select class="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
-      <select class="status" aria-label="Status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="stopped">Stopped or expired</option></select>
+    <div class="history-view">
+      <div class="filters">
+        <input type="search" placeholder="Search model, ID, size or filename" aria-label="Search jobs" autofocus>
+        <select class="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
+        <select class="status" aria-label="Status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="stopped">Stopped or expired</option></select>
+      </div>
+      <div class="jobs"></div>
+      <div class="batch"></div>
     </div>
-    <div class="jobs"></div>
-    <div class="batch"></div>
+    <div class="usage-view" hidden></div>
     <footer>
       <span class="count"></span>
       <button type="button" class="clear" disabled>Clear history…</button>
+      <span class="usage-hint" hidden>Check your Topaz account for final charges.</span>
+      <button type="button" class="export" disabled hidden>Export CSV</button>
       <button type="button" class="reload">Reload list</button>
     </footer>
   </fieldset>
@@ -421,6 +467,9 @@ const markup = `
 
 window.comfyAPI.app.app.registerExtension({
   name: "TopazAPI.History",
-  commands: [{ id: command, label: "Topaz API: Job history", function: showHistory }],
-  menuCommands: [{ path: ["Help"], commands: [command] }],
+  commands: [
+    { id: command, label: "Topaz API: Job history", function: () => showHistory() },
+    { id: usageCommand, label: "Topaz API: Credit usage", function: () => showHistory(true) },
+  ],
+  menuCommands: [{ path: ["Help"], commands: [command, usageCommand] }],
 });

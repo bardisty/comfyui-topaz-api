@@ -1,5 +1,7 @@
-"""On-demand quotes for Load Video. Never execute a graph or accept a request here."""
+"""Local file details and explicit Topaz quotes for Load Video. Never run the graph here."""
 import asyncio
+import math
+import os
 from pathlib import Path
 
 import aiohttp
@@ -9,19 +11,105 @@ import folder_paths
 from comfy_api.latest import InputImpl
 
 from .client import TopazHTTPError, api_key
-from .video import build_request, check_limit, estimate_report, video_info
+from .video import (ENCODERS, INTERPOLATION, MODEL_IDS, NO_UPSCALE, build_request, check_frames, check_interpolation,
+                    check_limit, estimate_report, output_size, output_timing, video_info)
+
+FORMATS = {".mp4": "mov", ".mov": "mov", ".m4v": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi"}
+
+
+def _input_path(name, *, mp4_only=False):
+    if (not isinstance(name, str) or (mp4_only and not name.lower().endswith(".mp4"))
+            or any(c in name for c in ("/", "\\", ":", "\0"))):
+        raise ValueError("Expected a video filename.")
+    root = Path(folder_paths.get_input_directory()).resolve()
+    path = root / name
+    if path.suffix.lower() not in FORMATS or path.is_symlink() or path.resolve().parent != root or not path.is_file():
+        raise ValueError("Expected a local input file.")
+    return path
+
+
+def _metadata(stream, container_seconds):
+    # ComfyUI's get_frame_count can decode the entire clip as a fallback. The
+    # automatic panel uses stream metadata only and marks inferred counts.
+    width, height = stream.width, stream.height
+    if min(width, height) <= 0:
+        raise ValueError("No video dimensions.")
+    frames = stream.frames if stream.frames and stream.frames > 0 else None
+    fps = float(stream.average_rate or 0)
+    duration = float(stream.duration * stream.time_base) if stream.duration and stream.time_base else container_seconds
+    if not duration or not math.isfinite(duration) or duration <= 0:
+        duration = None
+    if not math.isfinite(fps) or fps <= 0:
+        fps = frames / duration if frames and duration else None
+    estimated = frames is None
+    if frames and fps:
+        duration = frames / fps
+    elif duration and fps:
+        frames = round(duration * fps) or None
+    return dict(width=width, height=height, fps=fps, frames=frames, estimated=estimated, duration=duration)
+
+
+def _source(name):
+    import av
+
+    path = _input_path(name)
+    # Force a supported demuxer on a local file handle. Don't let media redirect
+    # this automatic read to a playlist, another file or a network resource.
+    fmt = FORMATS[path.suffix.lower()]
+    with path.open("rb") as file, av.open(file, format=fmt, options={"protocol_whitelist": "none"}) as media:
+        stream = media.streams.video[0]
+        source = _metadata(stream, media.duration / av.time_base if media.duration else None)
+        source.update(size=os.fstat(file.fileno()).st_size, codec=getattr(stream.codec_context, "name", None),
+                      audio=bool(media.streams.audio))
+        return source
+
+
+def _expected(source, settings):
+    name, choice = settings["model"], settings["interpolation"]
+    fps, slowmo = source["fps"], 1
+    if choice != "off":
+        if choice not in INTERPOLATION:
+            raise KeyError("interpolation")
+        fps, slowmo = settings["fps"], settings["slowmo"]
+        if type(fps) not in (int, float) or not 15 <= fps <= 240 or type(slowmo) is not int or not 1 <= slowmo <= 16:
+            raise ValueError("Check the interpolation frame rate and slow motion factor.")
+    elif name == NO_UPSCALE:
+        raise ValueError("Choose a model or turn on interpolation.")
+    first = INTERPOLATION[choice] if name == NO_UPSCALE else MODEL_IDS[name]
+    check_interpolation(name, choice)
+    if source["frames"]:
+        check_frames(first, source["frames"], settings.get("prompted") is True)
+    width, height = output_size(source["width"], source["height"], first, settings["resolution"],
+                                ENCODERS[settings["encoder"]][0])
+    duration, frames = source["duration"], None
+    if duration and fps:
+        duration, frames = output_timing(duration, fps, slowmo)
+    return dict(width=width, height=height, fps=fps, frames=frames, duration=duration)
+
+
+async def info(request):
+    """No API key, estimate, transcode or upload. Never return a file path or raw decoder error."""
+    if request.content_type != "application/json":
+        raise web.HTTPUnsupportedMediaType()
+    try:
+        data = await request.json()
+        source = await asyncio.to_thread(_source, data["file"])
+    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RuntimeError):
+        return web.json_response({"error": "Could not read video info. Check the file in Load Video."}, status=400)
+    result = {"source": source}
+    if data.get("settings") is not None:
+        try:
+            result["output"] = _expected(source, data["settings"])
+        except ValueError as exc:
+            result["warning"] = str(exc)
+        except (KeyError, TypeError, OverflowError):
+            result["warning"] = "Check the model and output settings."
+    return web.json_response(result)
 
 
 def preview_request(data):
     # Only direct MP4 inputs can be priced without rendering or transcoding.
-    name = data["file"]
-    if (not isinstance(name, str) or not name.lower().endswith(".mp4")
-            or any(c in name for c in ("/", "\\", ":", "\0"))):
-        raise ValueError("Expected an MP4 filename.")
-    root = Path(folder_paths.get_input_directory()).resolve()
-    path = root / name
-    if path.is_symlink() or path.resolve().parent != root or not path.is_file():
-        raise ValueError("Expected a local input file.")
+    path = _input_path(data["file"], mp4_only=True)
     with path.open("rb") as source:
         if source.read(8)[4:] not in (b"ftyp", b"moov", b"mdat", b"free", b"wide"):
             raise ValueError("Expected MP4 media.")

@@ -15,7 +15,7 @@ export function loadedFile(node) {
 }
 
 const fields = new Set(["model", "model.prompt", "resolution", "output_width", "output_height", "encoder", "interpolation",
-  "interpolation.fps", "interpolation.slowmo"]);
+  "interpolation.fps", "interpolation.slowmo", "audio"]);
 
 export function infoData(node, file = loadedFile(node)) {
   if (!file) return null;
@@ -37,12 +37,13 @@ function fileSize(bytes) {
 }
 
 function values(meta, expected) {
-  if (!meta) return ["—", "—", "—", "—"];
+  if (!meta) return ["—", "—", "—", "—", "—"];
   return [
     meta.width + " × " + meta.height,
     meta.fps ? Number(meta.fps.toFixed(3)) + " fps" : "—",
     meta.frames ? (expected || meta.estimated ? "≈ " : "") + meta.frames.toLocaleString() : "—",
     meta.duration ? meta.duration.toFixed(2) + " s" : "—",
+    meta.audio_label ?? "—",
   ];
 }
 
@@ -53,8 +54,8 @@ export class VideoInfo {
     panel.style.cssText = "flex:none;user-select:text";
     const table = document.createElement("table");
     table.setAttribute("aria-label", "Source and expected video");
-    table.style.cssText = "width:100%;font:inherit;border-collapse:collapse;table-layout:fixed";
-    this.rows = ["Video info", "Resolution", "Frame rate", "Frames", "Duration"].map((name, i) => {
+    table.style.cssText = "width:100%;font:inherit;color:inherit;border-collapse:collapse;table-layout:fixed";
+    this.rows = ["Video info", "Resolution", "Frame rate", "Frames", "Duration", "Audio"].map((name, i) => {
       const row = document.createElement("tr");
       const cells = [name, "Source", "Expected"].map((text, j) => {
         const cell = document.createElement(i && j ? "td" : "th");
@@ -135,8 +136,7 @@ export class VideoInfo {
       if (JSON.stringify(infoData(this.node)) !== body) return this.refresh();
       if (!response.ok || !source) throw Error();
       const format = data.file.split(".").pop().toUpperCase();
-      const details = [format, fileSize(source.size), source.codec?.toUpperCase(),
-        source.audio ? "Audio" : "No audio"].filter(Boolean).join("   ");
+      const details = [format, fileSize(source.size), source.codec?.toUpperCase()].filter(Boolean).join("   ");
       const notices = [];
       if (format === "MP4" && source.size >= 100e9) notices.push("Topaz requires an MP4 under 100 GB.");
       if (warning) notices.push(warning);

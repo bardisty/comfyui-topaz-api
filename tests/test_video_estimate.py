@@ -1,15 +1,18 @@
 import asyncio
+import io
 import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import av
+import numpy as np
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import TopazAPIExtension, account, history, video, video_jobs, video_preview
+from topaz_api import TopazAPIExtension, account, history, video, video_audio, video_jobs, video_preview
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
 
@@ -50,7 +53,8 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(video_jobs, "_interrupted", lambda: False)
     monkeypatch.setattr(video_jobs, "_json", video._json)
     monkeypatch.setattr(video_jobs, "_download", AsyncMock())
-    monkeypatch.setattr(video_jobs, "media_info", lambda _: (2560, 1440, "mp4"))
+    monkeypatch.setattr(video_jobs, "media_info", lambda _: (2560, 1440, "mp4", ("AAC",)))
+    monkeypatch.setattr(video_audio, "_interrupted", lambda: False)
     return dict(video=Clip(), model={"model": "Proteus", "parameters": "Auto"}, resolution="2x source",
                 interpolation={"interpolation": "off"}, encoder="H265 10-bit", compression="Low",
                 filename_prefix="video/topaz")
@@ -58,6 +62,105 @@ def setup(tmp_path, monkeypatch):
 
 def run(settings, **options):
     return asyncio.run(video.TopazVideoUpscale.execute(**settings, **options))
+
+
+@pytest.fixture
+def sound_clip(tmp_path):
+    # A real MP4 with two AAC tracks. No system FFmpeg executable needed.
+    path = tmp_path / "source.mp4"
+    with av.open(str(path), "w") as container:
+        picture = container.add_stream("mpeg4", rate=24)
+        picture.codec_context.width, picture.codec_context.height = 64, 48
+        sounds = [container.add_stream("aac", rate=48000) for _ in range(2)]
+        for sound in sounds:
+            sound.codec_context.layout = "mono"
+        for i in range(6):
+            frame = av.VideoFrame.from_ndarray(np.full((48, 64, 3), i * 32, dtype=np.uint8), format="rgb24")
+            container.mux(picture.encode(frame))
+            for sound in sounds:
+                samples = av.AudioFrame.from_ndarray(np.full((1, 2000), 0.1, dtype=np.float32), format="fltp", layout="mono")
+                samples.sample_rate = 48000
+                container.mux(sound.encode(samples))
+        for stream in [picture, *sounds]:
+            container.mux(stream.encode())
+    return path
+
+
+def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, tmp_path, sound_clip, monkeypatch):
+    def packets(content):
+        with av.open(io.BytesIO(content)) as media:
+            return [(bytes(p), p.pts * p.time_base) for p in media.demux(video=0) if p.pts is not None]
+
+    original = sound_clip.read_bytes()
+    assert video_audio.probe(sound_clip) == ("AAC", "AAC")
+    settings = dict(setup, video=Clip(str(sound_clip)), audio="Remove", max_credits=5)
+    canvas, _, _ = video_preview.preview_request(dict(settings, file=sound_clip.name))
+    assert canvas["source"]["size"] == len(original)
+    assert canvas["output"]["audioTransfer"] == "None" and "audioCodec" not in canvas["output"]
+    assert list(tmp_path.iterdir()) == [sound_clip]
+    created = {"requestId": RID, "estimates": {"cost": [3, 5]}}
+    video._json.side_effect = [
+        created, {"available_credits": 10}, created, {"urls": ["https://storage/upload"]}, {},
+        {"status": "complete", "download": {"url": "https://storage/download"}},
+    ]
+    _, estimate, _ = run(settings, estimate_only=True)
+    assert "Remove before upload" in estimate
+    assert list(tmp_path.iterdir()) == [sound_clip]
+    video.video_upload._put.assert_not_awaited()
+    uploaded = []
+
+    async def storage(session, url, source, offset, length, progress):
+        uploaded.append(source.read(length))
+        return 200, "etag"
+
+    video.video_upload._put.side_effect = storage
+    video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(uploaded[0])
+    monkeypatch.setattr(video_jobs, "media_info", lambda path: (2560, 1440, "mp4", video_audio.probe(path)))
+    result, report, _ = run(settings)
+    assert "Saved audio: None" in report and "WARNING" not in report
+    assert sound_clip.read_bytes() == original
+    assert len(uploaded) == 1 and video_audio.probe(result.path) == ()
+    assert packets(uploaded[0]) == packets(original) and len(packets(original)) == 6
+    quotes = [call.kwargs["json"] for call in video._json.await_args_list if call.args[1] == "POST"]
+    assert len(quotes) == 2 and all(q["source"]["size"] == len(uploaded[0]) for q in quotes)
+    assert all(q["output"] == canvas["output"] for q in quotes)
+    assert set(tmp_path.iterdir()) == {sound_clip, Path(result.path)}
+
+
+def test_failed_audio_removal_never_sends_original(setup, tmp_path):
+    with pytest.raises(RuntimeError, match="Could not remove audio locally"):
+        run(setup, audio="Remove")
+    video._json.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
+    assert not list(tmp_path.iterdir())
+
+
+def test_interrupt_audio_removal_before_quote(setup, tmp_path, sound_clip, monkeypatch):
+    monkeypatch.setattr(video_audio, "_interrupted", lambda: True)
+    with pytest.raises(video.comfy.model_management.InterruptProcessingException):
+        run(dict(setup, video=Clip(str(sound_clip))), audio="Remove")
+    video._json.assert_not_awaited()
+    assert list(tmp_path.iterdir()) == [sound_clip]
+
+
+@pytest.mark.parametrize("options,transfer,codec", [
+    ({}, "Copy", "AAC"), ({"audio": "Copy"}, "Copy", "AAC"),
+    ({"audio": "Convert to AAC"}, "Convert", "AAC"), ({"audio": "Convert to AC3"}, "Convert", "AC3"),
+    ({"audio": "Convert to PCM"}, "Convert", "PCM"),
+])
+def test_audio_options_match_on_canvas_queued_and_paid_requests(setup, sound_clip, options, transfer, codec):
+    settings = dict(setup, video=Clip(str(sound_clip)), max_credits=1, **options)
+    canvas, _, audio = video_preview.preview_request(dict(settings, file=sound_clip.name))
+    assert audio == ("AAC", "AAC")
+    assert canvas["output"]["audioTransfer"] == transfer and canvas["output"]["audioCodec"] == codec
+    created = {"requestId": RID, "estimates": {"cost": [1, 2]}}
+    video._json.side_effect = [created, {"available_credits": 5}, created]
+    _, report, _ = run(settings, estimate_only=True)
+    assert "2 tracks" in report and options.get("audio", "Copy") in report
+    with pytest.raises(ValueError, match="max_credits"):
+        run(settings)
+    assert [call.kwargs["json"] for call in video._json.await_args_list if call.args[1] == "POST"] == [canvas, canvas]
+    video.video_upload._put.assert_not_awaited()
 
 
 @pytest.mark.parametrize("cost", [None, [], [0], [1, 1, 1], [-1, 1], [2, 1], ["1", 2], [1, True],
@@ -72,7 +175,8 @@ def test_capped_run_requires_valid_range(setup, cost, tmp_path):
 
 
 @pytest.mark.parametrize("options", [{"max_credits": -1}, {"max_credits": False}, {"max_credits": 1.5},
-                                     {"estimate_only": 0}, {"estimate_only": "false"}])
+                                     {"estimate_only": 0}, {"estimate_only": "false"}, {"audio": None},
+                                     {"audio": ["Remove"]}, {"audio": "raw"}])
 def test_invalid_controls_fail_before_request(setup, options):
     with pytest.raises(ValueError):
         run(setup, **options)
@@ -99,7 +203,7 @@ def test_invalid_custom_size_stops_before_conversion_or_quote(setup, monkeypatch
 def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_path):
     (tmp_path / "clip.mp4").write_bytes(b"0000ftypvideo bytes")
     settings = dict(setup, output_width=1920, max_credits=5)
-    body, limit = video_preview.preview_request(dict(settings, file="clip.mp4"))
+    body, limit, _ = video_preview.preview_request(dict(settings, file="clip.mp4"))
     assert limit == 5 and body["output"]["resolution"] == dict(width=1920, height=1080)
     created = {"requestId": RID, "estimates": {"cost": [3, 5]}}
     video._json.side_effect = [
@@ -136,6 +240,7 @@ def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, t
     assert "Input: 1280×720 @ 24 fps, 120 frames, 5.00 s" in report
     assert f"{len(b'local conversion')} bytes prepared for upload" in report
     assert "2560×1440 @ 48 fps, ~480 frames, 10.00 s" in report
+    assert "Audio: Copy" in report and "Check audio sync" in report
     assert [c.args[1:] for c in video._json.await_args_list] == [("POST", video.API + "/"), ("GET", account.BALANCE_API)]
     assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
     video.video_upload._put.assert_not_awaited()
@@ -246,6 +351,9 @@ def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_
             video._json.assert_not_awaited()
             response = await client.post(url, json=dict(settings, file="clip.mp4", output_height=1079))
             assert response.status == 400 and "multiple of 4" in (await response.json())["error"]
+            response = await client.post(url, json=dict(settings, file="clip.mp4", audio="private unknown value"))
+            assert response.status == 400 and "audio menu" in (await response.json())["error"]
+            assert "private" not in await response.text()
             video._json.assert_not_awaited()
             video._json.side_effect = [{"requestId": "unpaid", "estimates": {"cost": [0, 0]}},
                                        {"available_credits": 0}]
@@ -256,6 +364,11 @@ def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_
             assert [c.args[1] for c in video._json.await_args_list] == ["POST", "GET"]
             body = json.dumps(video._json.await_args_list[0].kwargs["json"])
             assert all(s not in body for s in ["clip.mp4", "local-test-key", "video bytes", "external"])
+            video._json.side_effect = [{"estimates": {"cost": [1, 1]}}, {"available_credits": 10}]
+            response = await client.post(url, json=dict(settings, file="clip.mp4", audio="Remove"))
+            assert response.status == 200 and "original MP4 size" in (await response.json())["report"]
+            assert video._json.await_args_list[-2].kwargs["json"]["output"]["audioTransfer"] == "None"
+            video.video_upload._put.assert_not_awaited()
             video._json.side_effect = video_preview.TopazHTTPError("POST", "/video/", 401, "sensitive error")
             response = await client.post(url, json=dict(settings, file="clip.mp4"))
             assert response.status == 502 and "sensitive" not in await response.text()

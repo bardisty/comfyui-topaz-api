@@ -9,7 +9,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from topaz_api import video, video_jobs as jobs
+from topaz_api import video, video_audio, video_jobs as jobs
 
 RID = "1985e802-22d0-44c0-ac4c-59d3ae1356f6"
 SIGNED = "https://storage.example/clip?signature=SENSITIVE"
@@ -25,13 +25,33 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(video.folder_paths, "get_save_image_path", lambda *a: (str(tmp_path), "clip", 2, "video", ""))
     monkeypatch.setattr(video.InputImpl, "VideoFromFile", Path, raising=False)
     monkeypatch.setattr(video.io, "NodeOutput", lambda *args, **kwargs: (*args, kwargs["ui"]))
-    monkeypatch.setattr(jobs, "media_info", lambda path: (1920, 1080, "mov"))
+    monkeypatch.setattr(jobs, "media_info", lambda path: (1920, 1080, "mov", ("PCM",)))
     monkeypatch.setattr(video, "_json", AsyncMock(side_effect=AssertionError("unexpected submission")))
     monkeypatch.setattr(video.video_upload, "upload", AsyncMock(side_effect=AssertionError("unexpected upload")))
 
 
 def retrieve(rid=RID):
     return asyncio.run(video.TopazRetrieveVideo.execute(rid))
+
+
+@pytest.mark.parametrize("choice,source,delivered,warning", [
+    ("Copy", ("AAC",), (), "no audio track"),
+    ("Copy", ("AAC", "AC3"), ("AAC",), "fewer audio tracks"),
+    ("Copy", ("AC3",), ("AAC",), "codecs differ"),
+    ("Copy", ("Unknown",), ("AAC",), None),
+    ("Copy", (), (), None),
+    ("Copy", None, (), None),
+    ("Convert to AC3", ("AAC",), ("AC3",), None),
+    ("Convert to AAC", ("AC3",), ("PCM",), "requested AAC"),
+    ("Remove", (), ("AAC",), "contains audio"),
+    ("Remove", (), (), None),
+])
+def test_delivered_audio_checked_against_request(choice, source, delivered, warning):
+    report = "\n".join(video_audio.saved_details(delivered, video_audio.fields(choice), source))
+    assert "Saved audio:" in report
+    assert ("WARNING" in report) == bool(warning)
+    if warning:
+        assert warning in report
 
 
 @pytest.mark.parametrize("rid", ["", None, "not-an-id", RID + "/accept", RID + "?key=1", "../" + RID, SIGNED])
@@ -71,6 +91,7 @@ def test_recovery_polls_existing_id_and_retries_without_any_paid_request(monkeyp
     assert clip.name == "clip_00002_.mov" and clip.read_bytes() == b"video"
     assert list(tmp_path.iterdir()) == [clip]
     assert ui["text"] == (report,) and "3–5 credits" in report and "1920×1080 MOV" in report
+    assert "Saved audio: PCM" in report
     assert RID in report and "SENSITIVE" not in report
 
 

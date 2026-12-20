@@ -125,22 +125,22 @@ This screenshot uses sample job data. The report shows the delivered size, credi
 
 [Load the Proteus workflow](example_workflows/video-proteus.json) or follow the steps below. [Compare video costs](#video-upscale) before choosing a model.
 
-![Load Video connected to Topaz API Video Upscale with Proteus, Auto, and 2x source selected. The node saves the video and displays a job report.](docs/images/workflow.svg)
+![Load Video connected to Topaz API Video Upscale in ComfyUI. Proteus is set to Auto, resolution to 2x source, and audio to Copy. Estimate only is on.](docs/images/video-workflow.png)
 
-*With these settings, a 1280 × 720 clip becomes 2560 × 1440 at its original frame rate. No separate Save Video node is needed.*
+*With `estimate_only` on, running the workflow gets a quote. A paid run saves a 2560 × 1440 video at the original 24 fps. No separate Save Video node is needed.*
 
 1. Choose a short MP4 in **Load Video**, or use **Create Video**. Connect `VIDEO` to **Topaz API: Video Upscale (own key)** under **Topaz API → Video**.
 2. Select **Proteus** in the model menu, or click [**Help me choose a model**](#models) → **Clean up everyday footage** → **Apply model**. Choose **2x source** and leave `parameters` on **Auto** and `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**.
-3. Compare **Source** and **Expected** in [Video info](#video-info). You can [set a custom size](#custom-output-dimensions) before checking the cost. Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
+3. Compare **Source** and **Expected** in [Video info](#video-info). You can [set a custom size](#custom-output-dimensions) and [choose what happens to the audio](#video-audio). Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
 **If the run stops, keep the request ID.** Video Upscale shows it on the node and logs it before accepting the job. Once Topaz starts processing, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
 
 ### Video info
 
-Connect **Load Video** directly to **Video Upscale**. The panel compares resolution, frame rate, frame count and duration as you change settings. It also shows the source file size, codec and whether the file has audio. **No API key or credits are needed.** ComfyUI reads the file on its host without running the workflow or contacting Topaz.
+Connect **Load Video** directly to **Video Upscale**. The panel compares resolution, frame rate, frame count, duration and audio as you change settings. It also shows the source file size and video codec. **No API key or credits are needed.** ComfyUI reads the file on its host without running the workflow or contacting Topaz.
 
-<img src="docs/images/video-info.png" width="418" alt="Video info shows a 320 × 180 source at 24 fps and an expected 640 × 360 output at 48 fps. Both last five seconds.">
+<img src="docs/images/video-info.png" width="418" alt="Video info shows a 320 × 180 source at 24 fps with AAC audio. The expected output is 640 × 360 at 48 fps with audio set to Copy. Both last five seconds.">
 
 In this [upscale and interpolate example](example_workflows/video-upscale-interpolation.json), doubling the frame rate doubles the frame count and keeps the duration. Set `slowmo` to **2** to double the duration as well.
 
@@ -148,12 +148,26 @@ In this [upscale and interpolate example](example_workflows/video-upscale-interp
 - **Refresh** reads the file again and clears the quote. Use it after replacing a file with another of the same name.
 - **MP4, MOV, M4V, MKV, WebM and AVI** files in the top level of the ComfyUI input folder support local inspection. For other sources, including **Create Video**, run with `estimate_only` on. The report includes the input details and actual size of the MP4 prepared for upload.
 
+### Video audio
+
+Use the `audio` menu on **Video Upscale**. A clip without an audio track stays silent.
+
+| Setting | What happens |
+| --- | --- |
+| **Copy** (default) | Asks Topaz to keep the audio from the uploaded MP4. Existing workflows use this setting. For other formats and generated clips, ComfyUI may convert the audio when preparing the MP4. |
+| **Convert to AAC**, **Convert to AC3**, **Convert to PCM** | Asks Topaz to [convert the audio](https://developer.topazlabs.com/getting-started/request-parameters/video) to the selected codec. Try AAC for MP4 playback. |
+| **Remove** | Keeps the soundtrack on the ComfyUI host. The node copies the video track into a temporary MP4 without re-encoding it, checks that it has no audio, and requests silent output. Allow disk space for this copy. The original file stays intact. |
+
+**For slow motion**, check sync on a short clip first. Increasing `fps` alone keeps the duration. Increasing `slowmo` makes the video longer, and the node does not stretch the soundtrack. Choose **Remove** to add retimed audio in your editor later.
+
+**Video Upscale** and **Retrieve Video** report the audio found in the saved file. For multiple tracks, the report shows the track count. Check the result before sharing it.
+
 ### Video credit estimates
 
 | Action | What happens |
 | --- | --- |
-| **Estimate credits** | Requests a quote for an MP4 connected directly from **Load Video**. No workflow runs. Changing the file or settings clears the quote. |
-| **Run** with `estimate_only` on | Uses the actual `VIDEO` input and connected settings. Returns the estimate through `report` and skips nodes that need this node's video output. Upstream and independent nodes can still run and incur costs. |
+| **Estimate credits** | Requests a quote for an MP4 connected directly from **Load Video**. Uses the original file size even with **Remove** selected. No workflow runs. Changing the file or settings clears the quote. |
+| **Run** with `estimate_only` on | Uses the actual `VIDEO` input, connected settings and exact upload size after any conversion or audio removal. Returns the estimate through `report` and skips nodes that need this node's video output. Upstream and independent nodes can still run and incur costs. |
 | **Run** with `estimate_only` off | Requests a fresh estimate and checks `max_credits` before accepting the job. This is the default for new nodes and existing workflows. |
 
 Both estimate options require your key. They send video metadata, filter settings and any prompt to Topaz. Neither uploads the video or reserves credits. The node warns if the upper estimate exceeds your available credits. A failed balance lookup leaves the estimate usable. Non-MP4 and generated inputs may need a temporary local conversion to measure the upload size.
@@ -286,9 +300,10 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 | `resolution` | **4K (2160p)**, **1440p**, and **1080p** target the short edge and cap the long edge at the matching 16:9 width. **2x source** doubles both dimensions. **source size** keeps them. Presets preserve aspect ratio and round dimensions to multiples of 4. |
 | `output_width`, `output_height` | [Custom pixel targets](#custom-output-dimensions). Set one side to keep proportions. Reset both to 0 to use `resolution` again. |
 | `encoder` | H.265 10-bit (default), H.265 8-bit, H.264, and AV1 10-bit produce MP4 files. ProRes 422 HQ produces a MOV. |
+| `audio` | [Copy, convert or remove audio](#video-audio). Choose **Remove** to strip audio before upload. |
 | `compression` | Low, Mid, or High for MP4 output. Low gives the largest file and best quality. This is separate from the Precision slider that repairs compression artifacts. |
 | `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. |
-| `upload_crf` | Advanced. The node uploads existing MP4 files directly. For other inputs it creates an H.264 MP4 at this quality. Lower values preserve more detail. The default is 10. |
+| `upload_crf` | Advanced. For inputs other than MP4 files, the node creates an H.264 MP4 at this quality. Lower values preserve more detail. The default is 10. Audio removal does not re-encode the video track. |
 
 ## Costs and limits
 
@@ -434,7 +449,7 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 <details>
 <summary>Can I connect a frame batch or keep the audio?</summary>
 
-Video Upscale takes ComfyUI's `VIDEO` type. If your loader returns `IMAGE` frames, use **Create Video** with the original frame rate and connect the audio if available. The node asks Topaz to copy the audio. It has no separate audio retiming controls, so check sync on a short test before using slow motion.
+Video Upscale takes ComfyUI's `VIDEO` type. If your loader returns `IMAGE` frames, use **Create Video** with the original frame rate and connect the audio if available. Leave [`audio`](#video-audio) on **Copy** in Video Upscale to keep the soundtrack.
 
 </details>
 

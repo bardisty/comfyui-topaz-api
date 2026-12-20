@@ -9,7 +9,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import TopazAPIExtension, video, video_preview
+from topaz_api import TopazAPIExtension, video, video_audio, video_preview
 
 SETTINGS = dict(model="Proteus", resolution="2x source", encoder="H265 10-bit", interpolation="off")
 
@@ -39,6 +39,28 @@ def test_missing_timing_can_be_estimated_or_unknown_without_decoding():
     assert expected["width"] == 2560
 
 
+def test_audio_labels_use_codec_names_and_distinguish_unknown_from_silence():
+    audio = video_audio.tracks([SimpleNamespace(codec_context=None)])
+    assert video_audio.label(audio) == "Unknown" and audio != ()
+    pcm = video_audio.tracks([SimpleNamespace(codec_context=SimpleNamespace(name="pcm_s24le"))])
+    assert video_audio.label(pcm) == "PCM"
+    context = SimpleNamespace(name="mp3float", codec=SimpleNamespace(canonical_name="mp3"))
+    assert video_audio.tracks([SimpleNamespace(codec_context=context)]) == ("MP3",)
+
+
+def test_silent_input_and_normal_speed_skip_sync_warning():
+    assert not video_audio.sync_warning("None", 2)
+    assert not video_audio.sync_warning("Copy", 1)
+    source = dict(video_preview._metadata(stream(), None), audio=False)
+    for choice in video_audio.OPTIONS:
+        settings = dict(SETTINGS, audio=choice, interpolation="Apollo", fps=48, slowmo=2)
+        assert video_preview._expected(source, settings)["audio_label"] == "None"
+        body = {"output": video_audio.fields(choice), "filters": [{"slowmo": 2}]}
+        report = " ".join(video_audio.request_details(body, ()))
+        assert "WARNING" not in report
+        assert "None" in report or choice == "Remove"
+
+
 @pytest.mark.parametrize("name,resolution,motion", [
     ("Proteus", "4K (2160p)", {"interpolation": "off"}),
     ("Starlight 2.7", "2x source", dict(interpolation="Apollo", slowmo=2, fps=48, remove_duplicates=False)),
@@ -51,7 +73,7 @@ def test_panel_matches_actual_request_for_portrait_video(name, resolution, motio
     filters = video.build_filters(dict(model=name, parameters="Auto", sharpness=4), motion)
     _, (w, h, fps, _) = video.build_request((721, 1279, 24, 120, 1000), filters, resolution, "H265 10-bit", "Low")
     seconds = 5 * motion.get("slowmo", 1)
-    assert info == dict(width=w, height=h, fps=fps, frames=round(seconds * fps), duration=seconds)
+    assert info == dict(width=w, height=h, fps=fps, frames=round(seconds * fps), duration=seconds, audio_label="Copy")
 
 
 @pytest.mark.parametrize("target,expected", [
@@ -95,6 +117,7 @@ def test_custom_encoder_limits(encoder, w, h):
     (dict(output_height=-1), "output_height"),
     (dict(output_width=512.5), "output_width"),
     (dict(output_width=True), "output_width"),
+    (dict(audio="invalid"), "audio menu"),
     (dict(output_height=4000, model="Starlight 2.7"), "4096"),
     (dict(output_width=800, model=video.NO_UPSCALE, interpolation="Apollo", fps=48, slowmo=1), "source size"),
 ])
@@ -124,7 +147,8 @@ def test_info_route_only_opens_local_media_and_returns_selected_metadata(monkeyp
         assert options["protocol_whitelist"] == "none"
         if file.read(1) == b"!":
             raise ValueError("sensitive decoder error including " + file.name)
-        return nullcontext(SimpleNamespace(duration=5_000_000, streams=SimpleNamespace(video=[stream()], audio=[1])))
+        audio = SimpleNamespace(codec_context=SimpleNamespace(name="aac"))
+        return nullcontext(SimpleNamespace(duration=5_000_000, streams=SimpleNamespace(video=[stream()], audio=[audio])))
 
     monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=probe, time_base=1_000_000))
     for ext in ("MP4", "mov", "m4v", "webm", "mkv", "avi", "m3u8"):
@@ -148,8 +172,8 @@ def test_info_route_only_opens_local_media_and_returns_selected_metadata(monkeyp
                 assert response.status == 200
                 info = await response.json()
                 assert info["source"] == dict(width=1280, height=720, frames=120, fps=24, estimated=False,
-                                              duration=5, audio=True, codec="h264", size=len(b"private media bytes"))
-                assert info["output"] == dict(width=2560, height=1440, frames=120, fps=24, duration=5)
+                                              duration=5, audio=True, audio_label="AAC", codec="h264", size=len(b"private media bytes"))
+                assert info["output"] == dict(width=2560, height=1440, frames=120, fps=24, duration=5, audio_label="Copy")
                 assert "clip." not in await response.text() and "private" not in await response.text()
             assert opened == ["mov", "mov", "mov", "matroska", "matroska", "avi"]
             square = dict(SETTINGS, output_width=1920, output_height=1920)
@@ -157,6 +181,13 @@ def test_info_route_only_opens_local_media_and_returns_selected_metadata(monkeyp
             result = await response.json()
             assert result["output"]["width"] == result["output"]["height"] == 1920
             assert "aspect ratio" in result["warning"]
+            motion = dict(square, interpolation="Apollo", fps=48, slowmo=2, audio="Convert to PCM")
+            result = await (await client.post(url, json={"file": "clip.MP4", "settings": motion})).json()
+            assert result["output"]["audio_label"] == "PCM"
+            assert "aspect ratio" in result["warning"] and "Check audio sync" in result["warning"]
+            motion["audio"] = "Remove"
+            result = await (await client.post(url, json={"file": "clip.MP4", "settings": motion})).json()
+            assert result["output"]["audio_label"] == "None" and "audio sync" not in result["warning"]
             response = await client.post(url, json={"file": "clip.MP4"})
             assert set(await response.json()) == {"source"}
             response = await client.post(url, json={"file": "clip.MP4", "settings": dict(SETTINGS, model=video.NO_UPSCALE)})

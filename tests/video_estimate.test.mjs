@@ -30,8 +30,9 @@ function graph() {
 }
 
 const details = {
-  source: { width: 1280, height: 720, fps: 23.97602, frames: 120, duration: 5.005, size: 12e6, codec: "h264", audio: true },
-  output: { width: 2560, height: 1440, fps: 48, frames: 240, duration: 5.005 },
+  source: { width: 1280, height: 720, fps: 23.97602, frames: 120, duration: 5.005, size: 12e6, codec: "h264",
+    audio: true, audio_label: "AAC" },
+  output: { width: 2560, height: 1440, fps: 48, frames: 240, duration: 5.005, audio_label: "Copy" },
 };
 const reply = (value = details) => ({ ok: true, json: async () => value });
 
@@ -53,7 +54,9 @@ test("automatic info uses only local metadata and output settings, even with a p
   }]]);
   assert.equal(info.rows[1][1].textContent, "23.976 fps");
   assert.equal(info.rows[2][2].textContent, "≈ 240");
-  assert.equal(info.details.textContent, "MP4   12.00 MB   H264   Audio");
+  assert.equal(info.rows[4][1].textContent, "AAC");
+  assert.equal(info.rows[4][2].textContent, "Copy");
+  assert.equal(info.details.textContent, "MP4   12.00 MB   H264");
   prompt.value = "another description";
   node.widgets[1].value = 5;
   await info.refresh();
@@ -217,6 +220,29 @@ test("custom dimensions reach both previews, edits clear quotes and links defer 
   assert.deepEqual(infoData(node), { file: "clip.MP4" });
   assert.equal(previewData(node), null);
   assert.equal(calls.length, 1);
+});
+
+test("audio choices reach both previews, invalidate quotes and respect connected inputs", async () => {
+  const { node } = graph();
+  const audio = { name: "audio", value: "Convert to AAC" };
+  node.widgets.push(audio);
+  api.fetchApi = async (_, options) => {
+    assert.equal(JSON.parse(options.body).audio, audio.value);
+    return reply({ report: "Topaz estimate: 3 credits" });
+  };
+  const box = new Box();
+  box.init(node);
+  await box.request();
+  assert.match(box.message.textContent, /3 credits/);
+  audio.value = "Remove";
+  box.refresh();
+  assert.doesNotMatch(box.message.textContent, /3 credits/);
+  assert.equal(infoData(node).settings.audio, "Remove");
+  assert.equal(previewData(node).audio, "Remove");
+  node.inputs.push({ name: "audio", link: 0 });
+  box.refresh();
+  assert.ok(box.button.disabled);
+  assert.deepEqual(infoData(node), { file: "clip.MP4" });
 });
 
 test("a slow response cannot overwrite a later quote or submit twice", async () => {

@@ -481,7 +481,12 @@ class TopazVideoUpscale(io.ComfyNode):
 
     @staticmethod
     async def _submit(session, rid, src_path, original):
+        canceled = video_jobs.cancellation_event(rid)
+
         def check():
+            if canceled.is_set():
+                raise comfy.model_management.InterruptProcessingException(
+                    f"Topaz accepted cancellation of request {rid}. Stopped uploading.")
             if _interrupted():
                 raise comfy.model_management.InterruptProcessingException(
                     f"Stopped uploading Topaz request {rid}. Check the request in Topaz before submitting again.")

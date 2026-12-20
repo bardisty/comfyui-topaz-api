@@ -2,8 +2,10 @@
 import asyncio
 import logging
 import re
+import threading
 import time
 from urllib.parse import urljoin
+from weakref import WeakValueDictionary
 
 import aiohttp
 import comfy.model_management
@@ -13,6 +15,15 @@ from .client import TopazHTTPError, _https, _interrupted, _interruptible, _json
 
 POLL_SECONDS = 10
 TIMEOUT_SECONDS = 3 * 3600
+_cancellations = WeakValueDictionary()
+_lock = threading.Lock()
+
+
+def cancellation_event(rid):
+    # The HTTP route and executor may use different threads. Active uploads and
+    # waiters keep this event alive. Later retrievals check Topaz afresh.
+    with _lock:
+        return _cancellations.setdefault(rid, threading.Event())
 
 
 def request_id(value):
@@ -123,8 +134,12 @@ async def _download(download, path):
 
 async def receive(session, api, rid, path, *, recovering):
     hint = f"Use Retrieve Video with request {rid}. Running Video Upscale again can charge twice."
+    canceled = cancellation_event(rid)
 
     def check():
+        if canceled.is_set():
+            raise comfy.model_management.InterruptProcessingException(
+                f"Topaz accepted cancellation of request {rid}. Check Topaz for final charges.")
         if _interrupted():
             raise comfy.model_management.InterruptProcessingException(
                 f"Stopped waiting locally. The Topaz job may still finish and be billed. {hint}")
@@ -145,7 +160,10 @@ async def receive(session, api, rid, path, *, recovering):
         advice = " Check the key and account." if exc.status in (401, 403) else ""
         raise RuntimeError(f"Topaz status check failed (HTTP {exc.status}).{advice} {hint}") from None
     except (comfy.model_management.InterruptProcessingException, asyncio.CancelledError):
-        logging.warning("Stopped waiting locally. %s", hint)
+        if canceled.is_set():
+            logging.info("Stopped waiting for canceled Topaz request %s.", rid)
+        else:
+            logging.warning("Stopped waiting locally. %s", hint)
         raise
     except asyncio.TimeoutError:
         raise RuntimeError(f"Timed out trying to {stage}. The job may still finish and be billed. {hint}") from None

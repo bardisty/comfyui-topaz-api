@@ -1,6 +1,6 @@
 // Only the chosen ID goes into the workflow. The picker stays local to this browser and ComfyUI user.
 const WEEK = 7 * 24 * 60 * 60 * 1000;
-const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+export const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const storageKey = () => "TopazAPI.videoRequests:" + window.comfyAPI.api.api.user;
 const changed = new EventTarget();
 
@@ -39,10 +39,10 @@ export function attachPicker(node) {
   select.setAttribute("aria-label", "Recent Topaz video requests in this browser");
   function refresh() {
     const jobs = recent();
-    select.replaceChildren(new Option(jobs.length ? "Choose a recent request…" : "No recent requests · paste an ID above", ""));
+    select.replaceChildren(new Option(jobs.length ? "Choose a recent request…" : "No recent requests. Paste an ID above.", ""));
     for (const { id, time, width, height } of jobs) {
       const date = new Date(time).toLocaleString();
-      const option = new Option(date + "  ·  " + width + "×" + height + "  ·  " + id.slice(0, 8) + "…", id);
+      const option = new Option(date + "   " + width + "×" + height + "   " + id.slice(0, 8) + "…", id);
       option.title = id;
       select.append(option);
     }

@@ -457,7 +457,7 @@ During upload, the progress bar tracks bytes sent. If a connection drops or stor
 
 **Want another paid render with the same settings?** Open the node's advanced inputs and change `render_version` to a number you haven't used for that job, such as **1**. Keep it at **1** to retry that version. Switching back to **0** looks for the original job. This applies to the entire image batch and leaves model seeds unchanged.
 
-- **Images** match the uploaded PNG, processing settings and batch position. Keep the same order when resuming a batch. Changing a mask can change the uploaded colors.
+- **Images** match the uploaded PNG, processing settings and batch position. Keep the same order when resuming a batch. Changing a mask can change the uploaded colors. Image Upscale keeps the matches available at the start of the batch even if new jobs push them out of history during the run.
 - **Videos** match the prepared MP4 and processing settings, including audio and encoding. The node reads the file locally before requesting a paid render. A conversion that produces different bytes can lead to a new job. Estimate-only runs always get a quote and skip matching.
 - Changing only `max_credits` or `filename_prefix` preserves a match. Image Upscale still checks the full batch against your limit. A reused video saves another copy with the current prefix.
 

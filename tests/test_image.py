@@ -130,11 +130,12 @@ class Frame:
 
 
 class Batch:
-    shape = (2, 4, 6, 3)
+    def __init__(self, size=2):
+        self.shape = (size, 4, 6, 3)
 
     def __iter__(self):
-        for color in (0, 1):
-            yield Frame(np.full(self.shape[1:], color, dtype=np.float32))
+        for index in range(self.shape[0]):
+            yield Frame(np.full(self.shape[1:], index % 2, dtype=np.float32))
 
 
 @pytest.mark.parametrize("options,size,cropped", [
@@ -257,8 +258,8 @@ def mock_batch(monkeypatch):
     return submit
 
 
-def run_batch(limit=0, model="Wonder 4"):
-    return asyncio.run(image.TopazImageUpscale.execute(Batch(), {"model": model}, 2, limit))
+def run_batch(limit=0, model="Wonder 4", size=2):
+    return asyncio.run(image.TopazImageUpscale.execute(Batch(size), {"model": model}, 2, limit))
 
 
 def test_new_models_keep_separate_jobs_and_history_names(mock_batch):
@@ -300,6 +301,72 @@ def test_repeat_recovers_partial_batch_and_rounded_sizes_without_another_charge(
     monkeypatch.setenv("TOPAZ_API_KEY", "other-key")
     run_batch()
     assert mock_batch.await_count == 4
+
+
+@pytest.mark.parametrize("size,other_jobs", [(6, 0), (3, 3), (4, 3)])
+def test_retry_only_submits_positions_missing_at_batch_start(mock_batch, monkeypatch, size, other_jobs):
+    monkeypatch.setattr(history, "LIMIT", 5)
+    scope = history.owner("test-key", "default")
+    mock_batch.side_effect = (f"pic-{i}" for i in range(2 * size))
+    run_batch(size=size)
+    for i in range(other_jobs):
+        asyncio.run(history.record("test-key", "video", f"video-{i}"))
+    missing = size + other_jobs - history.LIMIT
+    assert [r["id"] for r in history.entries(scope) if r["kind"] == "image"] == [
+        f"pic-{i}" for i in reversed(range(missing, size))]
+
+    duplicates._recent.clear()  # Restart with only the retained IDs.
+    _, report, metadata = run_batch(size=size)
+    items = json.loads(metadata)["items"]
+    assert mock_batch.await_count == size + missing
+    assert [(item["id"], item["reused"]) for item in items] == [
+        (f"pic-{size + i}", False) if i < missing else (f"pic-{i}", True) for i in range(size)]
+    assert f"Reused {size - missing} of {size}" in report
+    assert len(history.entries(scope)) == history.LIMIT
+
+
+def test_memory_only_retry_survives_cache_eviction(mock_batch, monkeypatch, _history_directory):
+    monkeypatch.setenv("TOPAZ_API_DISABLE_HISTORY", "1")
+    monkeypatch.setattr(duplicates, "_RECENT_LIMIT", 1)
+    run_batch()
+    _, _, metadata = run_batch()
+    assert [(item["id"], item["reused"]) for item in json.loads(metadata)["items"]] == [
+        ("three", False), ("two", True)]
+    assert mock_batch.await_count == 3 and len(duplicates._recent) == 1
+    assert not list(_history_directory.iterdir())
+
+
+def test_batch_does_not_restore_cleared_history(mock_batch):
+    scope = history.owner("test-key", "default")
+    run_batch()
+    duplicates._recent.clear()
+
+    async def clear_during_download(*args):
+        rows = history.entries(scope)
+        history.entries(scope, [row["seq"] for row in rows])
+        return image._download.return_value
+
+    image._download.side_effect = clear_during_download
+    assert "Reused 2" in run_batch()[1]
+    assert not history.entries(scope)
+    duplicates._recent.clear()
+    image._download.side_effect = None
+    assert "three\nfour" in run_batch()[1]
+    assert mock_batch.await_count == 4
+
+
+def test_batch_checks_for_newer_matches_and_failures_before_using_snapshot():
+    async def run():
+        for token in (b"newer", b"failed"):
+            await history.record("key", "image", token.decode(), fingerprint=token)
+        snapshot = await duplicates.image_snapshot("key")
+        await history.record("key", "image", "new", fingerprint=b"newer")
+        await history.Job(history.execution_scope("key"), "image", "failed").update("failed")
+        for token, expected in ((b"newer", "new"), (b"failed", "")):
+            async with duplicates.claim("key", "image", token, lambda: None, snapshot=snapshot) as job:
+                assert job.id == expected
+
+    asyncio.run(run())
 
 
 def test_render_versions_can_be_revisited_without_more_submissions(mock_batch):
@@ -374,6 +441,15 @@ def test_storage_failure_stops_before_upload_but_disabled_history_uses_memory(mo
     run_batch()
     assert "Reused 2" in run_batch()[1]
     assert mock_batch.await_count == 2 and path.read_bytes() == b"not a directory"
+
+
+def test_snapshot_failure_allows_cached_recovery_but_blocks_new_jobs(mock_batch, monkeypatch):
+    run_batch()
+    monkeypatch.setattr(history, "image_matches", MagicMock(side_effect=OSError()))
+    assert "Reused 2" in run_batch()[1]
+    with pytest.raises(RuntimeError, match="check Topaz job history"):
+        run_batch(model="Standard 2")
+    assert mock_batch.await_count == 2
 
 
 def test_active_image_prompt_stays_out_of_metadata(mock_batch):

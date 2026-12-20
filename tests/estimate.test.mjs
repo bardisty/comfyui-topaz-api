@@ -15,7 +15,7 @@ globalThis.document = {
 };
 const { dimensions, estimate } = await import("../web/estimate.js");
 const pricing = {
-  topaz_rates: { "Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2 },
+  topaz_rates: { "Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2, "High Fidelity 3": 24, "Recover 3": 4 },
   topaz_max_side: 32000, topaz_max_pixels: 178956970,
 };
 
@@ -173,6 +173,8 @@ test("guide prices use current scale, limit and manual batch without changing th
     "Standard 2": "Manual  Est. 2 credits",
     "Wonder 4": "Manual  Est. 6 credits (Over limit)",
     "Bloom 2": "Manual  Est. 18 credits (Over limit)",
+    "High Fidelity 3": "Manual  Est. 2 credits",
+    "Recover 3": "Manual  Est. 10 credits (Over limit)",
   });
   assert.equal(box.heading.textContent, "Manual  Est. 2 credits");
   assert.equal(upscale.widgets[0].value, "Standard 2");
@@ -241,6 +243,7 @@ test("model comparison uses custom pixel count without relying on a connected sc
   extension.nodeCreated(upscale);
   assert.deepEqual(widget.modelCosts(), {
     "Standard 2": "Est. 2 credits", "Wonder 4": "Est. 4 credits", "Bloom 2": "Est. 10 credits",
+    "High Fidelity 3": "Est. 2 credits", "Recover 3": "Est. 6 credits",
   });
 });
 

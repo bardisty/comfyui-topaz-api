@@ -77,6 +77,8 @@ function showGuide(node, choices) {
       .topaz-guide h2 { margin:0 0 4px; font:600 19px/1.3 system-ui }
       .topaz-guide .current,.topaz-guide .tip,.topaz-guide [role=status] { font-size:13px; opacity:.85 }
       .topaz-guide .choices { overflow-y:auto; overscroll-behavior:contain; padding:3px 16px; min-height:85px }
+      .topaz-guide h3 { margin:12px 0 4px; padding:12px 12px 3px; font:600 14px/1.4 system-ui;
+        border-top:1px solid var(--border-color,#555) }
       .topaz-guide label { display:flex; gap:10px; padding:10px 12px; border-radius:8px;
         cursor:pointer; border:1px solid transparent }
       .topaz-guide label:hover { background:var(--comfy-input-bg,#333) }
@@ -133,7 +135,13 @@ function showGuide(node, choices) {
   }
 
   const costs = widget(node, "credit_estimate")?.modelCosts?.();
+  let currentLabel;
   for (const choice of choices) {
+    if (choice.section) {
+      const heading = document.createElement("h3");
+      heading.textContent = choice.section;
+      find(".choices").append(heading);
+    }
     const label = document.createElement("label");
     label.innerHTML = `
       <input type="radio" name="topaz-goal">
@@ -152,6 +160,10 @@ function showGuide(node, choices) {
     }
     const input = label.querySelector("input");
     input.checked = choice === selected;
+    if (input.checked) {
+      input.autofocus = true;
+      currentLabel = label;
+    }
     input.onchange = () => {
       selected = choice;
       preview();
@@ -169,6 +181,7 @@ function showGuide(node, choices) {
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   document.body.append(dialog);
   dialog.showModal();
+  currentLabel?.scrollIntoView?.({ block: "nearest" });
 }
 
 app.registerExtension({

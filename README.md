@@ -173,7 +173,7 @@ On **Image Upscale** and **Video Upscale**, setting either `output_width` or `ou
 | 0 | 1440 | 2560 × 1440, preserving proportions |
 | 2048 | 1152 | Requests 2048 × 1152 directly |
 
-**Images** use whole pixels. If you specify both sides with a different aspect ratio, [Topaz adds padding](https://developer.topazlabs.com/reference/image/enhance/enhance) to keep the whole image. Turn on **`crop_to_fill`** in the advanced controls to fill the frame by cropping the edges instead. This also works with [Wonder 4 and Bloom 2](https://developer.topazlabs.com/reference/image/enhance/enhance-generative).
+**Images** use whole pixels. If you specify both sides with a different aspect ratio, [Topaz adds padding](https://developer.topazlabs.com/getting-started/request-parameters/image) to keep the whole image. Turn on **`crop_to_fill`** in the advanced controls to fill the frame by cropping the edges instead.
 
 **Video** requires multiples of **4** for custom targets. The node rounds an automatic side to the nearest multiple of 4. For interpolation alone, leave both at **0** to keep the source size. Choose an upscale model to resize and interpolate together. [Starlight 2.7](https://developer.topazlabs.com/video-models/upscaling-and-enhancement/generative/starlight-2.7) fits the source inside the target and can deliver fewer pixels than requested. The report flags any size difference and the node saves the video as delivered.
 
@@ -209,11 +209,29 @@ Switching models can reset model-specific controls, including prompts. Your scal
 
 ### Images
 
-The guide compares all three models at your current output size. It uses the same dimensions and batch size as the [local estimate](#image-upscale), including manual entries. **Over limit** means the estimate exceeds your `max_credits` setting.
+Start with **Standard 2** for a clean enlargement, **Wonder 4** for automatic restoration or **Bloom 2** for creative detail. Scroll down in the guide to compare all 13 models. Each price uses the same dimensions and batch size as the [local estimate](#image-upscale), including manual entries. **Over limit** means the estimate exceeds your `max_credits` setting.
 
 <img src="docs/images/model-guide.png" width="650" alt="Image model guide showing Standard 2 and Wonder 4 at one credit per image. Bloom 2 would cost three credits per image and exceed this workflow's limit.">
 
-Choose **Standard 2** when you want to preserve the source. Adjust `sharpen`, `denoise` and `fix_compression` independently. **Wonder 4** handles restoration automatically. **Bloom 2** can invent details. Raise `creativity` to allow larger changes and keep the `seed` fixed when comparing prompts.
+| If you're working with… | Try | First adjustment |
+| --- | --- | --- |
+| Everyday photos or graphics | [Standard 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/standard-2) | Adjust `sharpen`, `denoise` and `fix_compression` independently. |
+| An old or blurry photo | [Wonder 4](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/wonder-4) | Restoration is automatic. Check faces and fine details. |
+| Artwork that needs new detail | [Bloom 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/creative/bloom-2) | Start with low `creativity`. Leave the prompt blank for automatic guidance. |
+| A sharp photo for print | [High Fidelity 3](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/high-fidelity-3) | Lower `recovery_strength` if fine textures look exaggerated. |
+| Line art or 3D renders | [Art & CGI](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/art-and-cgi) | Reduce `sharpen` if you see halos along outlines. |
+| Lettering, logos or diagrams | [Text & Shapes](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/text-and-shapes) | Check the smallest letters. Lower `opacity` to blend in a basic resize. |
+| Small web photos or mixed-quality batches | [Standard Max](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/standard-max) | No extra settings. Compare the result with Standard 2 at the same size. |
+| Photos that need a lighter touch | [Wonder 3.5](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/wonder-3.5) | Pick **low**, **medium** or **high** for `enhancement_strength`. |
+| Scans missing hair, fabric or foliage detail | [Recover 3](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/recover-3) | Raise `enhancement_strength` gradually. Reconstructed details can differ from the source. |
+| Generated portraits | [Detail Faces](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/detail-faces) | Choose a source with faces at least 512 × 512 pixels. Lower `detail_strength` if skin looks unnatural. |
+| A restoration you want to steer with words | [Redefine](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/redefine) | Describe the subject or leave the prompt blank for automatic guidance. Adjust `texture` and `detail_level` separately. |
+| Artificial-looking materials in generated images | [Bloom 1 Realism](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/creative/bloom-1-realism) | Try `creativity` **2**. This model works without a prompt. |
+| A style change that should keep faces or colors | [Bloom 1 Creative](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/creative/bloom-1-creative) | Add an optional style prompt. Set `face_preservation` and `color_preservation` independently. |
+
+Topaz lists **Art & CGI** and **Text & Shapes** as legacy models. It recommends **Wonder 3.5** as a newer option. Check the [price difference](#image-upscale) before switching.
+
+On High Fidelity 3 and Text & Shapes, `opacity` controls how much of the model's result to use. Connect a [mask](#keeping-transparency) for transparency. On models with a `seed`, keep it fixed when comparing prompts. Changing the prompt or model can start a new paid job.
 
 ### Video
 
@@ -278,11 +296,12 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 
 Topaz [prices images](https://developer.topazlabs.com/getting-started/model-pricing/image-models) by **output** megapixels (MP) and rounds each image's cost up separately. For one 1024 × 1024 image, 2× produces 2048 × 2048 and 4× produces 4096 × 4096.
 
-| Model | Output per credit | 2× | 4× |
+| Models | Output per credit | 2× | 4× |
 | --- | ---: | ---: | ---: |
-| [Standard 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/precision/standard-2) | 24 MP | 1 credit | 1 credit |
-| [Wonder 4](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/generative/wonder-4) | 8 MP | 1 credit | 3 credits |
-| [Bloom 2](https://developer.topazlabs.com/image-models/upscaling-and-enhancement/creative/bloom-2) | 2 MP | 3 credits | 9 credits |
+| Standard 2, High Fidelity 3, Art & CGI, Text & Shapes, Detail Faces | 24 MP | 1 credit | 1 credit |
+| Wonder 4, Wonder 3.5 | 8 MP | 1 credit | 3 credits |
+| Standard Max, Recover 3, Redefine | 4 MP | 2 credits | 5 credits |
+| Bloom 2, Bloom 1 Realism, Bloom 1 Creative | 2 MP | 3 credits | 9 credits |
 
 **`max_credits` stops the upload if the estimated batch cost exceeds your limit.** Its default of **0** disables the check. ComfyUI processes a list one item at a time, so each item gets its own limit. The estimate can't guarantee a final charge.
 

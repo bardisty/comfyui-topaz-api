@@ -62,7 +62,7 @@ def test_custom_price_limit_checked_before_key_or_upload(monkeypatch):
             SimpleNamespace(shape=(2, 500, 1000, 3)), {"model": "Bloom 2"}, 1, 5, output_width=3000))
 
 
-@pytest.mark.parametrize("model", ["Standard 2", "Wonder 4", "Bloom 2"])
+@pytest.mark.parametrize("model", image.MP_PER_CREDIT)
 def test_crop_is_opt_in_and_part_of_recovery_identity(model):
     _, fields = image.request_fields({"model": model}, 2001, 1000)
     _, crop = image.request_fields({"model": model}, 2001, 1000, crop_to_fill=True)
@@ -116,9 +116,9 @@ def test_schema_supplies_live_estimate_settings():
     image.TopazImageUpscale.define_schema()
     assert io.Schema.call_args.kwargs["node_id"] == "TopazAPIImageUpscale"
     scale = next(c.kwargs for c in io.Int.Input.call_args_list if c.args[0] == "scale")
-    assert scale["extra_dict"] == {"topaz_rates": {"Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2},
+    assert scale["extra_dict"] == {"topaz_rates": image.MP_PER_CREDIT,
                                    "topaz_max_pixels": image.MAX_PIXELS, "topaz_max_side": 32000}
-    assert {c.args[0] for c in io.DynamicCombo.Option.call_args_list} == set(image.MP_PER_CREDIT)
+    assert [c.args[0] for c in io.DynamicCombo.Option.call_args_list] == list(image.MP_PER_CREDIT)
 
 
 class Frame:
@@ -255,6 +255,21 @@ def mock_batch(monkeypatch):
 
 def run_batch(limit=0, model="Wonder 4"):
     return asyncio.run(image.TopazImageUpscale.execute(Batch(), {"model": model}, 2, limit))
+
+
+def test_new_models_keep_separate_jobs_and_history_names(mock_batch):
+    def run(strength, **extra):
+        model = {"model": "Recover 3", "enhancement_strength": strength, **extra}
+        return asyncio.run(image.TopazImageUpscale.execute(Batch(), model, 2, 2))
+
+    run(5)
+    _, report = run(5.0, prompt="stale")
+    assert "Reused 2" in report and mock_batch.await_count == 2
+    run(6)
+    assert mock_batch.await_count == 4
+    assert all(call.args[1] == "/enhance-gen/async" and "prompt" not in call.args[2]
+               for call in mock_batch.await_args_list)
+    assert {r["model"] for r in history.entries(history.owner("test-key", "default"))} == {"Recover 3"}
 
 
 def test_repeat_recovers_partial_batch_and_rounded_sizes_without_another_charge(mock_batch, monkeypatch):

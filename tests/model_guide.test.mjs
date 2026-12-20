@@ -10,6 +10,7 @@ class Element extends EventTarget {
   setAttribute() {}
   append(item) { this.children.push(item); }
   showModal() { this.open = true; }
+  scrollIntoView(options) { this.scrolled = options; }
   close() { this.open = false; this.dispatchEvent(new Event("close")); }
   remove() { this.removed = true; }
 }
@@ -113,4 +114,35 @@ test("check connected settings again on apply so dynamic inputs never lose links
     assert.ok(selection(node, starlight).error);
     assert.ok(selection(node, motion).error);
   }
+});
+
+test("image sections show the current choice, compare costs and apply only the chosen model", () => {
+  const name = "TopazAPIImageUpscale";
+  const guide = [
+    { model: "Standard 2", goal: "General", tip: "Try first" },
+    { model: "Art & CGI", section: "Graphics", goal: "Line art", tip: "Keep outlines" },
+    { model: "Recover 3", section: "Restoration", goal: "Old scans", tip: "Try low strength" },
+  ];
+  extension.beforeRegisterNodeDef(null, { name, input: { required: {
+    model: ["COMFY_DYNAMICCOMBO_V3", { topaz_guide: guide }],
+  } } });
+  const node = createNode();
+  node.comfyClass = name;
+  node.widgets = [
+    { name: "model", value: "Recover 3", options: { values: guide.map(c => c.model) } },
+    { name: "credit_estimate", modelCosts: () => ({ "Art & CGI": "Est. 1 credit", "Recover 3": "Est. 5 credits" }) },
+    { name: "max_credits", value: 1 }, { name: "output_width", value: 4096 },
+  ];
+  extension.nodeCreated(node);
+  node.button.callback();
+  const [, heading, art, restoration, current] = find(".choices").children;
+  assert.equal(heading.textContent, "Graphics");
+  assert.equal(restoration.textContent, "Restoration");
+  assert.equal(current.querySelector("input").checked, true);
+  assert.equal(current.scrolled.block, "nearest");
+  assert.equal(art.querySelector(".info").children[0].textContent, "Est. 1 credit");
+  art.querySelector("input").onchange();
+  find(".apply").onclick();
+  assert.deepEqual(node.widgets.map(w => w.value), ["Art & CGI", undefined, 1, 4096]);
+  assert.ok(dialog.removed);
 });

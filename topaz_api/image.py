@@ -289,7 +289,7 @@ class TopazImageUpscale(io.ComfyNode):
                 io.Image.Input("image"),
                 io.DynamicCombo.Input("model", options=model_options(),
                                       tooltip="Try Standard 2 for photos, Wonder 4 for restoration or Bloom 2 for "
-                                              "creative detail. Use Help me choose a model to compare costs.",
+                                              "creative detail. Use Help me choose a model to compare costs or save your own presets.",
                                       extra_dict={"topaz_guide": MODEL_GUIDE}),
                 io.Int.Input("scale", default=2, min=1, max=6, step=1,
                              tooltip="Multiply both dimensions when both output sizes are 0. Use 1 for original size.",

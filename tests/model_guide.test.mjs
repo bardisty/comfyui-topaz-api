@@ -11,6 +11,8 @@ class Element extends EventTarget {
   append(item) { this.children.push(item); }
   replaceChildren() { this.children = []; }
   showModal() { this.open = true; }
+  focus() {}
+  select() {}
   scrollIntoView(options) { this.scrolled = options; }
   close() { this.open = false; this.dispatchEvent(new Event("close")); }
   remove() { this.removed = true; }
@@ -21,6 +23,7 @@ globalThis.document = {
   querySelector: () => dialog?.open ? dialog : null,
 };
 const { selection } = await import("../web/model_guide.js");
+const { editPreset } = await import("../web/preset_editor.js");
 
 const proteus = { model: "Proteus", goal: "Clean up", tip: "Auto" };
 const starlight = { model: "Starlight 2.7", allowed_interpolation: ["off", "Apollo", "Chronos"] };
@@ -229,4 +232,147 @@ test("presets refuse linked controls, incompatible motion and partial edits", ()
   assert.match(selection(clip, { ...starlight, settings: { sharpness: 2 } }).error, /Apollo/);
   const plan = selection(clip, { ...proteus, settings: { parameters: "Relative", grain: 0 } });
   assert.match(plan.error, /missing/);
+});
+
+function personalNode() {
+  let saved;
+  const api = window.comfyAPI.api = { api: {
+    async getUserData() { return saved ? Response.json(saved) : new Response(null, { status: 404 }); },
+    async storeUserData(path, data) {
+      assert.equal(path, "topaz-api/video-presets.json");
+      saved = structuredClone(data);
+    },
+  } };
+  const model = { key: "Proteus", inputs: { required: {
+    parameters: ["COMBO", { options: ["Auto", "Manual"] }], noise: ["FLOAT", { min: -1, max: 1 }],
+  } } };
+  const other = { key: "Starlight 2.7", inputs: { required: { sharpness: ["INT", { min: 1, max: 5 }] } } };
+  extension.beforeRegisterNodeDef(null, { name: video, input: { required: {
+    model: ["COMFY_DYNAMICCOMBO_V3", { topaz_guide: choices, options: [model, other],
+      topaz_preset_interpolation: { "Starlight 2.7": ["off", "Apollo", "Chronos"] } }],
+  } } });
+  const node = createNode();
+  node.widgets.push({ name: "model.parameters", value: "Manual" }, { name: "model.noise", value: -0.5 },
+    { name: "render_version", value: 3 }, { name: "render_range", value: "Test clip" });
+  node.button.callback();
+  return { node, api: api.api, saved: () => saved?.presets };
+}
+
+async function saveEdit(name) {
+  const editor = dialog.children.at(-1);
+  assert.ok(editor.open);
+  if (name) editor.querySelector(".name input").value = name;
+  await editor.querySelector("form").onsubmit({ preventDefault() {} });
+  assert.ok(editor.removed);
+}
+
+test("My Presets previews, manages and applies a saved video without changing other widgets", async () => {
+  const { node, saved } = personalNode();
+  await find(".mine").onclick();
+  assert.ok(find(".apply").disabled);
+  await find(".save").onclick();
+  await saveEdit("Low light");
+  assert.deepEqual(saved(), [{ name: "Low light", model: "Proteus", settings: { parameters: "Manual", noise: -0.5 } }]);
+  assert.match(find(".choices").children[0].querySelector(".tip").textContent, /noise -0.5/);
+  assert.ok(find(".apply").disabled);
+  await find(".duplicate").onclick();
+  await saveEdit("Variant");
+  await find(".rename").onclick();
+  await saveEdit("Action");
+  node.widgets[5].value = 0.2;
+  await find(".update").onclick();
+  await saveEdit();
+  assert.equal(saved()[0].name, "Action");
+  assert.equal(saved()[0].settings.noise, 0.2);
+  await find(".remove").onclick();
+  dialog.children.at(-1).querySelector('[type="button"]').onclick();
+  assert.equal(saved().length, 2);
+  await find(".remove").onclick();
+  await saveEdit();
+  assert.equal(saved().length, 1);
+  assert.deepEqual(node.events, []);
+  assert.equal(node.widgets[5].value, 0.2);
+  find(".apply").onclick();
+  assert.deepEqual(node.events, ["before", "after"]);
+  assert.deepEqual(node.widgets.map(w => w.value), ["Proteus", "off", 5, true, "Manual", -0.5, 3, "Test clip"]);
+});
+
+test("a connected control blocks saving, updating and applying a personal preset", async () => {
+  const { node, saved } = personalNode();
+  await find(".mine").onclick();
+  await find(".save").onclick();
+  await saveEdit("Test");
+  node.widgets[5].value = 0;
+  node.inputs.push({ name: "model.noise", link: 0 });
+  for (const action of ["save", "update", "apply"]) {
+    await find("." + action).onclick();
+    assert.match(find('[role="status"]').textContent, /[Ll]ink|connected/);
+    assert.equal(saved()[0].settings.noise, -0.5);
+    assert.equal(saved().length, 1);
+  }
+  assert.deepEqual(node.events, []);
+  dialog.close();
+});
+
+test("a delayed library response cannot replace a different tab or bypass interpolation limits", async () => {
+  const { node, api } = personalNode();
+  let respond;
+  const response = () => Response.json({ version: 1, kind: "video", presets: [
+    { name: "Soft", model: "Starlight 2.7", settings: { sharpness: 2 } },
+  ] });
+  api.getUserData = () => new Promise(resolve => { respond = resolve; });
+  const pending = find(".mine").onclick();
+  assert.ok(find(".apply").disabled);
+  find(".models").onclick();
+  respond(response());
+  await pending;
+  assert.equal(find(".choices").children.length, choices.length);
+  api.getUserData = response;
+  node.widgets[1].value = "Aion";
+  await find(".mine").onclick();
+  assert.ok(find(".apply").disabled);
+  assert.match(find('[role="status"]').textContent, /Apollo/);
+  assert.deepEqual(node.events, []);
+  dialog.close();
+});
+
+test("prompt inclusion is an explicit choice for each save, import or export", async () => {
+  const parent = new Element();
+  const item = { name: "Style", model: "Bloom 2", settings: { creativity: 3, prompt: "private text" } };
+  for (const action of ["save", "update", "duplicate", "import", "export", "rename"]) {
+    for (const include of [true, false]) {
+      let result;
+      editPreset(parent, action, item, item, data => { result = data; });
+      const editor = parent.children.at(-1);
+      const input = editor.querySelector(".include input");
+      assert.ok(!input.checked);
+      assert.ok(editor.querySelector(".prompt").hidden);
+      assert.doesNotMatch(editor.querySelector(".tip").textContent, /private/);
+      if (action !== "rename" && include) {
+        input.checked = true;
+        input.onchange();
+        assert.equal(editor.querySelector(".prompt").textContent, "private text");
+      }
+      await editor.querySelector("form").onsubmit({ preventDefault() {} });
+      assert.equal(result.settings.prompt, include || action === "rename" ? "private text" : undefined);
+    }
+  }
+});
+
+test("a failed write leaves the preset editable without leaking the host error", async () => {
+  const { api, saved } = personalNode();
+  const store = api.storeUserData;
+  api.storeUserData = async () => { throw new Error("PRIVATE"); };
+  await find(".mine").onclick();
+  await find(".save").onclick();
+  const editor = dialog.children.at(-1);
+  await editor.querySelector("form").onsubmit({ preventDefault() {} });
+  assert.ok(editor.open);
+  assert.match(editor.querySelector('[role="alert"]').textContent, /Could not save/);
+  assert.doesNotMatch(editor.querySelector('[role="alert"]').textContent, /PRIVATE/);
+  assert.equal(saved(), undefined);
+  api.storeUserData = store;
+  await saveEdit("Retry");
+  assert.equal(saved()[0].name, "Retry");
+  dialog.close();
 });

@@ -32,6 +32,14 @@ Upscale and retrieval nodes read your Topaz API key from the `TOPAZ_API_KEY` env
 
 Please don't paste API keys into bug reports or exported workflows.
 
+## Personal presets
+
+**My Presets** uses ComfyUI's user data storage on the host. Each profile has separate `topaz-api/image-presets.json` and `topaz-api/video-presets.json` files. Presets belong to the profile and remain available when the Topaz key changes. Anyone with access to that profile can read, edit and export them.
+
+Presets contain names, models and model controls, including seeds. Prompt text requires opting in when saving, importing or exporting. Check names and prompts before sharing. Applying a preset copies its values to ordinary node inputs, which can be saved in a workflow. Managing presets never contacts Topaz.
+
+The guide accepts one preset per JSON file, up to 64 KB. It checks the media type, format version, model, control names, types and ranges against the installed pack. Importing a preset cannot change spending limits or queue a job.
+
 ## Job history
 
 The host stores job metadata in `<ComfyUI user dir>/__topaz_api/history.sqlite3`. A fingerprint of the ComfyUI profile and configured Topaz key separates histories. Records contain job IDs, media type, model names, timestamps, last known status, output dimensions, estimates, reported image credits and, when available, the last saved video filename and download expiry. The pack omits API keys, prompts, media, local directory paths, raw API responses and signed URLs. Use a filename prefix that is safe to share with other users of your profile.

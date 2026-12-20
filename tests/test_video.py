@@ -11,7 +11,7 @@ from hypothesis import strategies as st
 from topaz_api.client import _https, _json
 from topaz_api.video import (ENCODER_MAX_SIDE, ENCODERS, GENERATIVE, GENERATIVE_INTERPOLATION,
                              INTERPOLATION, MODEL_IDS, MODEL_KIND, MODEL_MAX_SIDE, NO_UPSCALE, PRECISION_FIELDS,
-                             RESOLUTIONS, _model_guide, build_filters, build_request, target_size)
+                             PRESET_INTERPOLATION, RESOLUTIONS, _model_guide, build_filters, build_request, target_size)
 
 sizes = st.integers(64, 8192)
 unit = st.floats(0, 1)
@@ -56,6 +56,15 @@ def test_video_presets_reset_every_precision_slider_and_keep_model_limits():
                 assert set(settings) == {"sharpness"} and 1 <= flt["sharpness"] <= 5
                 assert "allowed_interpolation" in choice
     assert count == 5
+
+
+def test_personal_presets_follow_interpolation_limits_for_the_entire_model_menu():
+    for model in [*MODEL_IDS, NO_UPSCALE]:
+        for choice in ["off", *INTERPOLATION]:
+            compatible = model != NO_UPSCALE or choice != "off"
+            if MODEL_IDS.get(model) in {mid for _, mid, _ in GENERATIVE} and choice != "off":
+                compatible = INTERPOLATION[choice] in GENERATIVE_INTERPOLATION
+            assert (model not in PRESET_INTERPOLATION or choice in PRESET_INTERPOLATION[model]) == compatible
 
 
 @given(sizes, sizes, st.sampled_from(sorted(RESOLUTIONS)))

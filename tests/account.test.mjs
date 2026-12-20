@@ -8,8 +8,12 @@ globalThis.window = { comfyAPI: { api: { api }, app: { app: { registerExtension(
 class Element extends EventTarget {
   fields = {};
   children = [];
+  style = {};
+  offsetHeight = 0;
+  attributes = new Map();
   querySelector(name) { return this.fields[name] ??= new Element(); }
-  setAttribute() {}
+  setAttribute(name, value) { this.attributes.set(name, value); }
+  getAttribute(name) { return this.attributes.get(name) ?? null; }
   append(...items) { this.children.push(...items); }
   replaceChildren() { this.children = []; }
   showModal() { this.open = true; }
@@ -57,7 +61,9 @@ test("the Help command and non-serialized node buttons check only on demand", as
   assert.equal(init.body, undefined);
   assert.deepEqual(init.headers, { "Content-Type": "application/json" });
   assert.equal(field("strong").textContent, "API key verified");
-  assert.match(field(".source").textContent, /TOPAZ_API_KEY/);
+  assert.equal(field(".source").textContent, "TOPAZ_API_KEY environment variable");
+  const checked = new Date(field("time").dateTime);
+  assert.equal(field("time").textContent, "Checked at " + checked.toLocaleTimeString());
   assert.deepEqual(counts(), ["Available", "8", "Reserved", "4", "Total", "12"]);
   field(".close").onclick();
   assert.equal(dialog.removed, true);
@@ -68,7 +74,7 @@ test("refresh clears stale counts and distinguishes zero, hidden, rejected and u
   api.fetchApi = async () => reply(data);
   await open();
   assert.equal(field("strong").textContent, "API key verified");
-  assert.match(field(".source").textContent, /topaz_api_key.txt/);
+  assert.equal(field(".source").textContent, "topaz_api_key.txt in the ComfyUI user folder");
   assert.deepEqual(counts(), ["Available", "0"]);
   assert.match(field(".message").textContent, /No credits available/);
   for (const [status, heading] of [["hidden", /verified/], ["rejected", /rejected/], ["missing", /No API key/],
@@ -87,6 +93,27 @@ test("refresh clears stale counts and distinguishes zero, hidden, rejected and u
   dialog.close();
 });
 
+test("refresh keeps the control in place and focusable without showing stale credits", async () => {
+  api.fetchApi = async () => reply({ status: "ok", available_credits: 9 });
+  await open();
+  const details = field('[role="status"]');
+  details.offsetHeight = 160;
+  let finish;
+  api.fetchApi = () => new Promise(resolve => { finish = resolve; });
+  const pending = refresh();
+  assert.equal(details.style.minHeight, "160px");
+  assert.ok(field("section").hidden);
+  assert.deepEqual(counts(), []);
+  assert.equal(field(".refresh").getAttribute("aria-disabled"), "true");
+  assert.ok(!field(".refresh").disabled);
+  finish(reply({ status: "ok", available_credits: 7 }));
+  await pending;
+  assert.equal(details.style.minHeight, "");
+  assert.equal(field(".refresh").getAttribute("aria-disabled"), "false");
+  assert.deepEqual(counts(), ["Available", "7"]);
+  dialog.close();
+});
+
 test("one check at a time, closing discards a late response", async () => {
   const pending = [];
   api.fetchApi = (_, { signal }) => new Promise(resolve => pending.push({ resolve, signal }));
@@ -94,7 +121,7 @@ test("one check at a time, closing discards a late response", async () => {
   await refresh();
   await open();
   assert.equal(pending.length, 1);
-  assert.equal(field(".refresh").disabled, true);
+  assert.equal(field(".refresh").getAttribute("aria-disabled"), "true");
   dialog.close();
   assert.equal(pending[0].signal.aborted, true);
   const second = open();

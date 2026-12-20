@@ -13,6 +13,7 @@
   <a href="#costs-and-limits">Costs</a>&emsp;
   <a href="#duplicate-job-protection">Retries</a>&emsp;
   <a href="#job-history">Job history</a>&emsp;
+  <a href="#credit-usage">Credit usage</a>&emsp;
   <a href="#recovering-image-jobs">Recover images</a>&emsp;
   <a href="#recovering-video-jobs">Recover video</a>&emsp;
   <a href="#troubleshooting">Troubleshooting</a>
@@ -398,6 +399,8 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 
 ## Costs and limits
 
+To see what past runs cost, open [Credit usage](#credit-usage) from ComfyUI's Help menu.
+
 ### Image Upscale
 
 Topaz [prices images](https://developer.topazlabs.com/getting-started/model-pricing/image-models) by **output** megapixels (MP) and rounds each image's cost up separately. For one 1024 × 1024 image, 2× produces 2048 × 2048 and 4× produces 4096 × 4096.
@@ -473,6 +476,22 @@ Open **Help → Topaz API: Job history** in ComfyUI, even on an empty canvas. Se
 The host keeps the latest **500 jobs for up to 30 days** per ComfyUI profile and API key. This starts with new submissions after the update. Quote-only checks and older jobs are excluded. **Download results promptly.** Topaz can remove the files before their history entries expire.
 
 **Remove…** deletes one local entry. **Clear history…** removes all listed records for this profile and key, including jobs hidden by your filters. Neither cancels jobs, deletes files or clears the separate [recent video list](#recovering-video-jobs). Anyone sharing the same ComfyUI profile and key can see these records and retrieve results. See [storage and privacy](SECURITY.md#job-history).
+
+## Credit usage
+
+Open **Help → Topaz API: Credit usage** or click **Credit usage** in [Job history](#job-history). The dashboard starts with the last seven days. Filter by media type, model or local submission date. Choose **All history** to include the full date range for your profile and key.
+
+<img src="docs/images/credit-usage.png" width="760" alt="Sample ComfyUI credit usage dashboard showing 40 reported credits for 40 images and an estimated 32 to 47 credits for five videos, with daily bars and totals by model.">
+
+Each completed job counts once, even if you retrieve it again or its download expires. A batch of four images counts as four jobs.
+
+- **Reported credits** come from completed images for which Topaz returned a cost, including zero.
+- **Estimated credits** cover videos and images without a reported cost. Striped bars show the upper estimate. Hover over a day, tap the chart or use the previous and next buttons to see the range. With the chart focused, use the arrow keys to step through days or Home and End to jump to either end.
+- The **Completed jobs** count includes jobs with unknown costs. A dash means no amount is available.
+
+**Export CSV** saves the filtered totals by date, media type and model. Export before clearing history or reaching the [retention limits](#job-history) if you want a longer record. **Reload** reads local history. To check an individual job with Topaz, use **Refresh status** in Job history.
+
+Check your [Topaz account](https://account.topazlabs.com/manage-api) for final charges. Jobs without confirmed completion are excluded, so the dashboard can miss charges for canceled jobs, interrupted runs and work outside this history.
 
 ## Stopping and recovering jobs
 

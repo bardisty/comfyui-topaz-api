@@ -20,7 +20,7 @@ Upscale a photo up to 6×, restore a clip, or change its frame rate. Choose the 
 | --- | --- | --- |
 | Before you run | Local estimate and optional batch limit | [Preview video settings](#video-info) locally, [estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
 | Output | RGB images. Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
-| If you stop | Requests cancellation while waiting for processing | Stops waiting. The job can keep running and incur charges. |
+| If you stop | Requests cancellation while waiting for processing | Stops locally. [Review cancellation](#canceling-a-video-job) to see the cost of stopping the Topaz job. |
 | If you retry | Can [reuse recent jobs](#recovering-image-jobs) while ComfyUI stays open | Use [Retrieve Video](#recovering-video-jobs) with the original request ID, even after restarting ComfyUI. |
 
 ## Before and after
@@ -81,7 +81,9 @@ Click **Check API key & balance** on any node in this pack, or open **Help → T
 
 **API key verified** means Topaz accepted the key. The dialog shows which key source ComfyUI used. Compare your estimate with **Available** credits. **Total** includes any credits already **Reserved** for other jobs. A valid key can have zero available credits. Click **Refresh** to check again. [Topaz credit balance](https://developer.topazlabs.com/reference/account/credits)
 
-The key stays out of the browser, saved workflows and output metadata. **On a shared server, anyone with access to ComfyUI can check the balance, and anyone who can run the nodes can spend credits.** Set `TOPAZ_API_HIDE_BALANCE=1` on the host and restart ComfyUI to hide the amounts while keeping key validation available. Only give queue access to people you trust.
+The key stays out of the browser, saved workflows and output metadata. **On a shared server, anyone with access to ComfyUI can check the balance or cancel a video if they know its request ID.** Anyone who can run the nodes can spend credits. Only give access to people you trust.
+
+To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disable video cancellation and its estimates, set `TOPAZ_API_DISABLE_VIDEO_CANCEL=1`. Restart ComfyUI after changing either setting.
 
 ## Topaz API: Image Upscale
 
@@ -107,7 +109,7 @@ This screenshot uses sample job data. The report shows the delivered size, credi
 ## Topaz API: Video Upscale
 
 > [!IMPORTANT]
-> **When `estimate_only` is off, running the node can spend Topaz credits.** Stopping ComfyUI leaves a processing job running at Topaz. If you don't see the estimate controls, update the pack before trying the examples.
+> **When `estimate_only` is off, running the node can spend Topaz credits.** ComfyUI's Stop leaves a processing job running at Topaz. Use [Review cancellation](#canceling-a-video-job) to stop it there. If you don't see the estimate controls, update the pack before trying the examples.
 
 [Load the Proteus workflow](example_workflows/video-proteus.json) or follow the steps below. [Compare video costs](#video-upscale) before choosing a model.
 
@@ -305,6 +307,18 @@ The node requests cancellation if you stop while waiting for processing, the wai
 
 </details>
 
+### Canceling a video job
+
+**Stop** interrupts the local upload or ends the wait in ComfyUI. Topaz can still hold credits or finish a render. To [cancel the job at Topaz](https://developer.topazlabs.com/reference/video/cancel-request/cancel-video-request), follow these steps without queuing a workflow.
+
+1. Click **Review cancellation…** under the request ID on **Video Upscale**. After a restart, select a recent request or paste its ID on [**Retrieve Video**](example_workflows/retrieve-video.json) and click **Review cancellation…** there.
+2. Verify the request ID and check the estimated charge and refund. Choose **Keep job** or press **Esc** to leave the job alone.
+3. Choose **Cancel Topaz job** only if you're ready to stop the render permanently. The node rechecks the estimate. If the credit amounts changed, review them and confirm again.
+
+<img src="docs/images/video-cancellation.png" width="422" alt="Example cancellation review with 12 credits reserved, an estimated charge of 6 credits and an estimated refund of 6 credits.">
+
+This example uses sample data. [Topaz estimates a full refund before processing starts](https://developer.topazlabs.com/reference/video/cancel-estimate/estimate-cancellation-outcome). Once processing begins, Topaz can charge for work already done and a cancellation fee. The final amounts can change while the job runs. If confirmation fails, check the job in Topaz before trying again.
+
 ### Recovering video jobs
 
 **Running Video Upscale again can start a second paid job.** If ComfyUI stopped, restarted or lost the connection after upload, use **Topaz API: Retrieve Video (own key)** with the same Topaz account.
@@ -315,7 +329,7 @@ The node requests cancellation if you stop while waiting for processing, the wai
 
 **If the upload stops**, check the request in Topaz before running again. Topaz may already have reserved credits. Retrieve Video cannot resume a partial upload, accept a quote or restart a failed or canceled job.
 
-**During processing**, both video nodes retry temporary status and download errors. **Stop** and the three-hour processing timeout end the local wait. The original job can still finish and incur charges. To cancel it, check Topaz.
+**During processing**, both video nodes retry temporary status and download errors. **Stop** and the three-hour processing timeout end the local wait. The original job can still finish and incur charges unless you [cancel it](#canceling-a-video-job).
 
 Download the result promptly. Topaz [normally provides a seven-day download link](https://developer.topazlabs.com/reference/video/get-request-status/get-video-request-status). Checking again doesn't renew an expired link.
 

@@ -197,3 +197,14 @@ def test_stop_cancels_a_pending_put_without_confirmation(source, monkeypatch):
     assert cancelled
     upload._put.assert_awaited_once()
     assert video._json.await_count == 1
+
+
+def test_confirmed_cloud_cancellation_stops_upload_before_next_part(source, monkeypatch):
+    async def canceled(*args):
+        video.video_jobs.cancellation_event(RID).set()
+        return 200, "tag"
+
+    with pytest.raises(video.comfy.model_management.InterruptProcessingException, match="accepted cancellation"):
+        submit(source, monkeypatch, URLS, canceled)
+    upload._put.assert_awaited_once()
+    assert video._json.await_count == 1

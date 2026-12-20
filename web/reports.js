@@ -1,4 +1,5 @@
 import { attachPicker, remember } from "./video_jobs.js";
+import { attachReview, reviewButton } from "./video_cancel.js";
 
 // The report shows on the node itself, so it can be read without wiring a Preview Any node.
 const { app } = window.comfyAPI.app;
@@ -64,7 +65,7 @@ function makeBox() {
   return { box, text, height: 0, message: "" };
 }
 
-function showReport(node, message) {
+function showReport(node, message, requestId) {
   let r = boxes.get(node);
   if (!r) {
     r = makeBox();
@@ -87,7 +88,8 @@ function showReport(node, message) {
     if (line.startsWith("WARNING")) el.style.color = "var(--p-yellow-400, #f5c542)";
     return el;
   }));
-  setHeight(r, estimate(node, message));
+  if (requestId) r.text.append(reviewButton(requestId));
+  setHeight(r, estimate(node, message) + (requestId ? 34 : 0));
   r.box.scrollTop = 0;
   fit(node, false);
   // once laid out at its real width, size the box to the text exactly
@@ -106,12 +108,15 @@ app.registerExtension({
       if (detail.workflow_id && app.graph?.id && detail.workflow_id !== app.graph.id) return;
       const node = app.graph?.getNodeById(detail.node_id);
       if (node?.comfyClass === "TopazAPIVideoUpscale") {
-        showReport(node, `Topaz request ${detail.request_id}\nIf interrupted, use Retrieve Video in a new workflow.`);
+        showReport(node, `Topaz request ${detail.request_id}\nStop ends the local wait. Use Retrieve Video to check the job later.`, detail.request_id);
       }
     });
   },
   nodeCreated(node) {
-    if (node.comfyClass === "TopazAPIRetrieveVideo") attachPicker(node);
+    if (node.comfyClass === "TopazAPIRetrieveVideo") {
+      attachReview(node);
+      attachPicker(node);
+    }
   },
   async beforeRegisterNodeDef(nodeType, nodeData) {
     if (!nodeData.name?.startsWith("TopazAPI")) return;

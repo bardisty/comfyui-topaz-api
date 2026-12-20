@@ -104,11 +104,12 @@ app.registerExtension({
   name: "TopazAPI.Reports",
   setup() {
     window.comfyAPI.api.api.addEventListener("topaz-video-request", ({ detail }) => {
-      remember(detail);
+      if (!detail.reused) remember(detail);
       if (detail.workflow_id && app.graph?.id && detail.workflow_id !== app.graph.id) return;
       const node = app.graph?.getNodeById(detail.node_id);
       if (node?.comfyClass === "TopazAPIVideoUpscale") {
-        showReport(node, `Topaz request ${detail.request_id}\nStop ends the local wait. Use Retrieve Video to check the job later.`, detail.request_id);
+        const heading = detail.reused ? "Reusing an existing job. No new render submitted.\n" : "";
+        showReport(node, `${heading}Topaz request ${detail.request_id}\nStop ends the local wait. Use Retrieve Video to check the job later.`, detail.request_id);
       }
     });
   },

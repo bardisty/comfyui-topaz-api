@@ -13,7 +13,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from topaz_api import history, image
+from topaz_api import duplicates, history, image
 
 ONE = "1bb2813c-ff40-43e9-87c3-2375273eb101"
 TWO = "c52fb7c2-1baf-4a8f-86bb-45536cd09856"
@@ -27,11 +27,10 @@ def recovery(monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(from_numpy=lambda a: a))
     monkeypatch.setattr(image.io, "NodeOutput", lambda *a, **kw: (*a, kw["ui"]))
     monkeypatch.setattr(image, "_interrupted", lambda: False)
-    monkeypatch.setattr(image, "_recent", {})
     monkeypatch.setattr(image, "_submit", AsyncMock(side_effect=AssertionError("unexpected submission")))
     monkeypatch.setattr(image, "_cancel", AsyncMock(side_effect=AssertionError("unexpected cancellation")))
     yield
-    assert not image._recent and not image._active
+    assert not duplicates._recent and not duplicates._active
     image._submit.assert_not_awaited()
     image._cancel.assert_not_awaited()
 

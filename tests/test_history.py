@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 import sys
 from contextlib import asynccontextmanager
 from io import BytesIO
@@ -186,6 +187,34 @@ def test_history_limits_are_per_key_and_enforced_on_read(monkeypatch):
     asyncio.run(run())
     clock += history.DAYS * 86400000 + 1
     assert history.entries(SCOPE) == []
+
+
+def test_upgrade_keeps_old_entries_manual_and_clears_saved_matches_with_history(_history_directory):
+    directory = _history_directory / "__topaz_api"
+    directory.mkdir()
+    with sqlite3.connect(directory / "history.sqlite3") as db:
+        db.execute("""CREATE TABLE jobs (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT, owner BLOB NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL,
+            created INTEGER NOT NULL, updated INTEGER NOT NULL, model TEXT, width INTEGER, height INTEGER,
+            status TEXT NOT NULL, low INTEGER, high INTEGER, credits INTEGER, filename TEXT,
+            delivered_width INTEGER, delivered_height INTEGER, expires INTEGER, UNIQUE(owner, kind, id))""")
+        db.execute("""INSERT INTO jobs (owner, kind, id, created, updated, status)
+                      VALUES (?, 'video', ?, ?, ?, 'complete')""", (SCOPE, RID, history._now(), history._now()))
+    db.close()
+    token = b"private fingerprint"
+    assert history.match(SCOPE, "video", token) is None
+    original, = history.entries(SCOPE)
+    assert original["id"] == RID
+    asyncio.run(history.record(KEY, "image", "new", fingerprint=token))
+    match = history.match(SCOPE, "image", token)
+    assert match["id"] == "new"
+    assert history.match(SCOPE, "video", token) is None
+    assert history.match(history.owner("other", "default"), "image", token) is None
+    assert history.match(history.owner(KEY, "other"), "image", token) is None
+    latest, old = history.entries(SCOPE)
+    assert "fingerprint" not in latest and old == original
+    assert history.entries(SCOPE, [latest["seq"]]) == [original]
+    assert history.match(SCOPE, "image", token) is None
 
 
 def test_parallel_submissions_and_refreshes_keep_independent_entries():

@@ -11,6 +11,7 @@
   <a href="#job-metadata">Metadata</a>&emsp;
   <a href="#models">Models</a>&emsp;
   <a href="#costs-and-limits">Costs</a>&emsp;
+  <a href="#duplicate-job-protection">Retries</a>&emsp;
   <a href="#job-history">Job history</a>&emsp;
   <a href="#recovering-image-jobs">Recover images</a>&emsp;
   <a href="#recovering-video-jobs">Recover video</a>&emsp;
@@ -23,7 +24,8 @@ Upscale a photo or video to a [custom size](#custom-output-dimensions), restore 
 | --- | --- | --- |
 | Before you run | Local estimate and optional batch limit | [Preview video settings](#video-info) locally, [estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
 | Output | RGB or [RGBA images](#keeping-transparency). Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
-| If you stop | Requests cancellation while waiting for processing | Stops locally. [Review cancellation](#canceling-a-video-job) to see the cost of stopping the Topaz job. |
+| If you stop | Requests cancellation while waiting for a new job. Reusing a job only stops the local wait. | Stops locally. [Review cancellation](#canceling-a-video-job) to see the cost of stopping the Topaz job. |
+| If you run again | [Reuses matching images](#duplicate-job-protection) in the same batch positions. | [Reuses a matching video](#duplicate-job-protection) and saves another copy. |
 | After a restart | Open [Retrieve Image](#recovering-image-jobs) for a single image or batch, or download a PNG from history. | Open [Retrieve Video](#recovering-video-jobs) from history to finish a download. |
 
 ## Before and after
@@ -171,7 +173,7 @@ Use the `audio` menu on **Video Upscale**. A clip without an audio track stays s
 | --- | --- |
 | **Estimate credits** | Requests a quote for an MP4 connected directly from **Load Video**. Uses the original file size even with **Remove** selected. No workflow runs. Changing the file or settings clears the quote. |
 | **Run** with `estimate_only` on | Uses the actual `VIDEO` input, connected settings and exact upload size after any conversion or audio removal. Returns the estimate through `report` and skips nodes that need this node's video output. Upstream and independent nodes can still run and incur costs. |
-| **Run** with `estimate_only` off | Requests a fresh estimate and checks `max_credits` before accepting the job. This is the default for new nodes and existing workflows. |
+| **Run** with `estimate_only` off | Checks for a [matching job](#duplicate-job-protection). For a new job, requests a fresh estimate and checks `max_credits` before accepting. This is the default for new nodes and existing workflows. |
 
 Both estimate options require your key. They send video metadata, filter settings and any prompt to Topaz. Neither uploads the video or reserves credits. The node warns if the upper estimate exceeds your available credits. A failed balance lookup leaves the estimate usable. Non-MP4 and generated inputs may need a temporary local conversion to measure the upload size.
 
@@ -342,6 +344,7 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 | `compression` | Low, Mid, or High for MP4 output. Low gives the largest file and best quality. This is separate from the Precision slider that repairs compression artifacts. |
 | `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. |
 | `upload_crf` | Advanced. For inputs other than MP4 files, the node creates an H.264 MP4 at this quality. Lower values preserve more detail. The default is 10. Audio removal does not re-encode the video track. |
+| `render_version` | Advanced. Leave at **0** to [reuse matching jobs](#duplicate-job-protection). Choose an unused number for another paid render. |
 
 ## Costs and limits
 
@@ -393,6 +396,18 @@ For a shorter test, **5 seconds at 24 fps** gives 120 frames. Both Starlight mod
 
 During upload, the progress bar tracks bytes sent. If a connection drops or storage returns a temporary error, the node retries only the affected part, up to three attempts in the same run. The ComfyUI log shows the request ID and part number.
 
+## Duplicate job protection
+
+**Leave `render_version` at 0 for normal use.** When Image Upscale or Video Upscale runs, it checks for a matching job under your ComfyUI profile and Topaz key. If it finds one, it waits for that job or downloads the result without uploading again. The report says **Reused** and shows the original job's credits or estimate. You can also check **Item reused** in [Extract Metadata](#job-metadata).
+
+**Want another paid render with the same settings?** Open the node's advanced inputs and change `render_version` to a number you haven't used for that job, such as **1**. Keep it at **1** to retry that version. Switching back to **0** looks for the original job. This applies to the entire image batch and leaves model seeds unchanged.
+
+- **Images** match the uploaded PNG, processing settings and batch position. Keep the same order when resuming a batch. Changing a mask can change the uploaded colors.
+- **Videos** match the prepared MP4 and processing settings, including audio and encoding. The node reads the file locally before requesting a paid render. A conversion that produces different bytes can lead to a new job. Estimate-only runs always get a quote and skip matching.
+- Changing only `max_credits` or `filename_prefix` preserves a match. Image Upscale still checks the full batch against your limit. A reused video saves another copy with the current prefix.
+
+**Check [Job history](#job-history) before retrying an interrupted run.** Matching survives restarts for jobs recorded since this feature was installed, while their history entries remain. Older jobs, missing IDs, a different profile or key, and removed or pruned records can lead to a new charge. If you have the ID and only want the existing result, use [Retrieve Image](#recovering-image-jobs) or [Retrieve Video](#recovering-video-jobs).
+
 ## Job history
 
 Open **Help → Topaz API: Job history** in ComfyUI, even on an empty canvas. Search by model, ID, dimensions or video filename, or filter by media type and status. Expand a job to copy its ID and compare requested and delivered dimensions.
@@ -415,7 +430,7 @@ The host keeps the latest **500 jobs for up to 30 days** per ComfyUI profile and
 
 ### Recovering image jobs
 
-**Running Image Upscale again after a restart can cost credits.** Use **Topaz API: Retrieve Image (own key)** with the original Topaz account to wait for an existing job or download a completed result.
+Use **Topaz API: Retrieve Image (own key)** with the original Topaz account to wait for an existing job or download a completed result without risking a new submission.
 
 1. Open **Help → Topaz API: Job history**, expand an image and choose **Open Retrieve Image**. For several images, click **Select for batch** on each one in the order you want, then **Open batch**.
 2. If the job is missing from history, load the [Retrieve Image workflow](example_workflows/retrieve-image.json) and paste the Topaz process ID from the original report or ComfyUI log into `process_id`. For a batch, paste one ID per line or separate them with commas. This also works with history disabled.
@@ -427,14 +442,14 @@ The host keeps the latest **500 jobs for up to 30 days** per ComfyUI profile and
 
 All images in a batch must have the same **delivered dimensions**. If a job failed, was canceled or expired, remove its ID and retrieve the others. Retrieve Image never uploads, resubmits or cancels a job. **Stop** and the three-hour wait limit per image only end the local wait. The original job can still finish and incur charges.
 
-If a batch stopped before every image received an ID, only the submitted jobs can be retrieved. To resume a partial batch in **Image Upscale** while ComfyUI is still running, queue the same images in the same order with the same model settings and key. Changing only `max_credits` preserves reuse if the batch passes the check.
+If a batch stopped before every image received an ID, only the submitted jobs can be retrieved. To resume a partial batch in **Image Upscale**, queue the same images in the same order with the same settings and `render_version`. [Duplicate job protection](#duplicate-job-protection) checks each position separately. New submissions can spend credits.
 
 <details>
 <summary>When can an image retry cost credits?</summary>
 
-The node stores up to 4,096 process IDs for six days in memory. Restarting ComfyUI, losing a cached ID or changing an input can cause a new paid submission. Changing the mask in Image Upscale can change which colors get uploaded, so use Retrieve Image for mask adjustments. If Topaz reports a job is gone, the node forgets its ID and stops before submitting a replacement. An identical concurrent request waits for the first one.
+If Topaz reports a matched image job is gone, the run stops. A later run can submit a replacement for a failed, canceled or expired image. Use Retrieve Image for mask adjustments. Identical requests in the same ComfyUI process wait for each other.
 
-The node requests cancellation if you stop while waiting for processing, the wait reaches three hours per image or Topaz quotes more than the remaining limit. Check the ComfyUI log for confirmation. Topaz may decline cancellation or charge for work already done.
+For a new image job, the node requests cancellation if you stop while waiting for processing, the wait reaches three hours per image or Topaz quotes more than the remaining limit. Check the ComfyUI log for confirmation. Topaz may decline cancellation or charge for work already done. For a reused job, Stop only ends the local wait.
 
 </details>
 
@@ -452,7 +467,7 @@ This example uses sample data. [Topaz estimates a full refund before processing 
 
 ### Recovering video jobs
 
-**Running Video Upscale again can start a second paid job.** If ComfyUI stopped, restarted or lost the connection after upload, use **Topaz API: Retrieve Video (own key)** with the same Topaz account.
+If ComfyUI stopped, restarted or lost the connection after upload, use **Topaz API: Retrieve Video (own key)** with the same Topaz account. This works even if you no longer have the source file. If Video Upscale finds a matching request but can't retrieve it, it stops without starting another paid render.
 
 1. Choose **Open Retrieve Video** in [Job history](#job-history) and skip to step 3. For a job missing from history, open the [Retrieve Video workflow](example_workflows/retrieve-video.json) in a new tab, or add just **Retrieve Video** to an empty workflow. This keeps paid nodes out of the queue.
 2. Choose a recent request by time and output size, or paste the Topaz request ID from the original node, report or ComfyUI log into `request_id`. The ComfyUI prompt ID is a different ID.
@@ -480,6 +495,8 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | Retrieve Image can't find a result | Use the Topaz image process ID and the original account. Check whether the job failed, was canceled or expired. For a batch, try the other IDs separately. |
 | Retrieve Video can't find my request | Check that it's a Topaz video request ID and that the configured key belongs to the original account. Check Topaz for unfinished uploads, failed jobs or expired files. |
 | A job is missing from history | Click **Reload list**. Check the ComfyUI profile, configured key and host settings. For older jobs or storage errors, look for the ID in the report or ComfyUI log. |
+| The node keeps finding an old job | Check its status in [Job history](#job-history). To start a new paid render, choose an unused [`render_version`](#duplicate-job-protection) under advanced inputs. |
+| The node can't check for duplicates | Check that ComfyUI can read and write its user folder and that you're using the original profile. Use a retrieval node if you already have the job ID. |
 | A [multipart upload](#large-video-uploads) failed | Check the request ID in Topaz before running again. If processing started, use [Retrieve Video](#recovering-video-jobs). Otherwise, check your connection and make sure the MP4 stayed unchanged during upload. |
 | My video finished but won't preview | Open the saved file in a player that supports its codec. Try H.264 for future MP4 exports. Re-running just to change the codec can cost credits. |
 | ComfyUI crashed or I was charged without a result | Check the [recovery steps](#stopping-and-recovering-jobs) before running again. Keep the job ID for support. |

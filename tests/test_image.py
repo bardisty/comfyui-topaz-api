@@ -12,20 +12,12 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from topaz_api import comfy_entrypoint, history, image
+from topaz_api import comfy_entrypoint, duplicates, history, image
 
 
 def test_guide_covers_every_priced_image_model_once():
     assert [item["model"] for item in image.MODEL_GUIDE] == list(image.MP_PER_CREDIT)
     assert all(item["goal"] and item["tip"] for item in image.MODEL_GUIDE)
-
-
-@pytest.fixture(autouse=True)
-def isolate_jobs():
-    image._recent.clear()
-    yield
-    assert not image._active
-    image._recent.clear()
 
 
 @pytest.mark.parametrize("model,scale,cost", [
@@ -291,6 +283,7 @@ def test_repeat_recovers_partial_batch_and_rounded_sizes_without_another_charge(
     with pytest.raises(RuntimeError, match="image 2/2. Process IDs: one, two") as exc:
         run_batch()
     assert "Reported credits: 2" in str(exc.value)
+    duplicates._recent.clear()  # Restart between the interrupted download and retry.
     image._download.side_effect = None
     output, report, metadata = run_batch(2)
     data = json.loads(metadata)
@@ -309,6 +302,80 @@ def test_repeat_recovers_partial_batch_and_rounded_sizes_without_another_charge(
     assert mock_batch.await_count == 4
 
 
+def test_render_versions_can_be_revisited_without_more_submissions(mock_batch):
+    def render(version):
+        _, report, data = asyncio.run(image.TopazImageUpscale.execute(
+            Batch(), {"model": "Wonder 4"}, 2, render_version=version))
+        return report, [item["id"] for item in json.loads(data)["items"]]
+
+    assert render(0)[1] == ["one", "two"]
+    assert render(1)[1] == ["three", "four"]
+    duplicates._recent.clear()
+    for version, expected in [(0, ["one", "two"]), (1, ["three", "four"])]:
+        report, ids = render(version)
+        assert "Reused 2" in report and ids == expected
+    assert mock_batch.await_count == 4
+    assert all("render_version" not in call.args[2] for call in mock_batch.await_args_list)
+
+
+def test_matching_image_is_read_only_even_if_interrupted(mock_batch, monkeypatch):
+    run_batch()
+    duplicates._recent.clear()
+    cancel = AsyncMock()
+    monkeypatch.setattr(image, "_cancel", cancel)
+    image._poll.side_effect = image.comfy.model_management.InterruptProcessingException()
+    with pytest.raises(image.comfy.model_management.InterruptProcessingException):
+        run_batch()
+    assert image._poll.await_args.kwargs["recovering"]
+    cancel.assert_not_awaited()
+    image._poll.side_effect = None
+    assert "Reused 2" in run_batch()[1]
+    assert mock_batch.await_count == 2
+
+
+def test_matching_uses_prompt_but_omits_it_from_history(mock_batch, _history_directory):
+    def render(prompt):
+        return asyncio.run(image.TopazImageUpscale.execute(
+            Batch(), {"model": "Redefine", "prompt": prompt, "seed": 23}, 2))
+
+    render("PRIVATE first")
+    render("PRIVATE second")
+    duplicates._recent.clear()
+    assert "Reused 2" in render("PRIVATE first")[1]
+    rows = history.entries(history.owner("test-key", "default"))
+    assert len(rows) == 4 and all("fingerprint" not in row for row in rows)
+    db = _history_directory / "__topaz_api" / "history.sqlite3"
+    contents = db.read_bytes()
+    assert all(value not in contents for value in (b"PRIVATE", b"test-key", b"\x89PNG"))
+
+
+def test_profile_separates_in_memory_and_persistent_matches(mock_batch, monkeypatch):
+    user = "alice"
+    monkeypatch.setattr(history, "_executing_profile", lambda: user)
+    run_batch()
+    user = "bob"
+    assert "three\nfour" in run_batch()[1]
+    duplicates._recent.clear()
+    user = "alice"
+    assert "one\ntwo" in run_batch()[1]
+    user = None
+    with pytest.raises(RuntimeError, match="profile"):
+        run_batch()
+    assert mock_batch.await_count == 4
+
+
+def test_storage_failure_stops_before_upload_but_disabled_history_uses_memory(mock_batch, _history_directory, monkeypatch):
+    path = _history_directory / "__topaz_api"
+    path.write_bytes(b"not a directory")
+    with pytest.raises(RuntimeError, match="check Topaz job history"):
+        run_batch()
+    mock_batch.assert_not_awaited()
+    monkeypatch.setenv("TOPAZ_API_DISABLE_HISTORY", "1")
+    run_batch()
+    assert "Reused 2" in run_batch()[1]
+    assert mock_batch.await_count == 2 and path.read_bytes() == b"not a directory"
+
+
 def test_active_image_prompt_stays_out_of_metadata(mock_batch):
     _, _, data = asyncio.run(image.TopazImageUpscale.execute(
         Batch(), {"model": "Redefine", "prompt": "PRIVATE prompt", "seed": 23}, 2))
@@ -318,9 +385,16 @@ def test_active_image_prompt_stays_out_of_metadata(mock_batch):
 
 
 def test_terminal_failures_can_be_replaced_without_repeating_completed_images(mock_batch):
-    image._poll.side_effect = [{"credits": 1}, image._JobFailed("failed")]
+    async def fail_second(api, pid, progress, index, remaining, entry):
+        if pid == "two":
+            await entry.observe({"status": "failed"})
+            raise image._JobFailed("failed")
+        return {"credits": 1}
+
+    image._poll.side_effect = fail_second
     with pytest.raises(RuntimeError, match="failed"):
         run_batch()
+    duplicates._recent.clear()
     image._poll.side_effect = None
     _, report, _ = run_batch()
     assert mock_batch.await_count == 3
@@ -331,25 +405,28 @@ def test_terminal_failures_can_be_replaced_without_repeating_completed_images(mo
 def test_concurrent_submissions_share_only_confirmed_ids(monkeypatch, pid):
     monkeypatch.setattr(image, "_interrupted", lambda: False)
 
+    def claim(model="a", data=b"data"):
+        token = duplicates.image_fingerprint("key", 0, "/enhance", {"model": model}, 0, data)
+        return duplicates.claim("key", "image", token, image._check_interrupt)
+
     async def second():
-        async with image._claim("key", {"model": "a"}, 0, b"data") as job:
-            return job.pid
+        async with claim() as job:
+            return job.id
 
     async def run():
-        async with image._claim("key", {"model": "a"}, 0, b"data") as job:
+        async with claim() as job:
             other = asyncio.create_task(second())
             await asyncio.sleep(0)
             assert not other.done()
-            job.pid = pid
-            job.created = image.time.time()
+            job.remember(pid)
         if pid:
             assert await other == pid
         else:
             with pytest.raises(RuntimeError, match="without a reusable ID"):
                 await other
         for model, data in [("b", b"data"), ("a", b"different")]:
-            async with image._claim("key", {"model": model}, 0, data) as job:
-                assert not job.pid
+            async with claim(model, data) as job:
+                assert not job.id
 
     asyncio.run(run())
 
@@ -375,14 +452,14 @@ def test_best_effort_cancel(monkeypatch, reason, cancel_status):
     if reason == "deadline":
         monkeypatch.setattr(image, "TIMEOUT_SECONDS", 0)
     monkeypatch.setattr(image, "_json", AsyncMock(return_value={"status": "Processing", "credits": 3}))
-    job = image._Job("pid")
+    job = duplicates.Match("pid")
     expected = image.comfy.model_management.InterruptProcessingException if reason == "interrupt" else image._StopJob
     with pytest.raises(expected):
         asyncio.run(image._wait(session, job, None, 0, 1))
     session.delete.assert_called_once()
     assert session.delete.call_args.args[0] == image.API + "/cancel/pid"
     assert not session.delete.call_args.kwargs["allow_redirects"]
-    assert job.pid == ("" if cancel_status == 204 else "pid")
+    assert job.id == ("" if cancel_status == 204 else "pid")
 
 
 @pytest.mark.parametrize("error", [asyncio.TimeoutError(), aiohttp.ClientConnectionError(), {"process_id": ".."}, {}])
@@ -443,7 +520,7 @@ def test_prompt_scoped_stop_during_async_wait(monkeypatch):
     session = MagicMock()
     session.delete.return_value.__aenter__.return_value.status = 204
     with pytest.raises(image.comfy.model_management.InterruptProcessingException):
-        asyncio.run(image._wait(session, image._Job("active"), None, 0, None))
+        asyncio.run(image._wait(session, duplicates.Match("active"), None, 0, None))
     session.delete.assert_called_once()
 
 
@@ -477,6 +554,10 @@ def test_new_id_survives_initial_status_not_found(mock_batch):
     image._poll.side_effect = image.TopazHTTPError("GET", "/status/one", 404, "not visible yet")
     with pytest.raises(RuntimeError, match="Process IDs: one"):
         run_batch()
+    duplicates._recent.clear()
+    with pytest.raises(RuntimeError, match="matching image one"):
+        run_batch()
+    duplicates._recent.clear()
     image._poll.side_effect = None
     _, report, _ = run_batch()
     assert "one\ntwo" in report

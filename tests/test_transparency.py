@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given, strategies as st
 from PIL import Image
 
-from topaz_api import image, transparency
+from topaz_api import duplicates, image, transparency
 
 
 class Tensor(np.ndarray):
@@ -31,7 +31,6 @@ def tensor(data):
 @pytest.fixture(autouse=True)
 def jobs(monkeypatch):
     monkeypatch.setenv("TOPAZ_API_KEY", "offline")
-    monkeypatch.setattr(image, "_recent", {})
     monkeypatch.setattr(image, "_interrupted", lambda: False)
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(from_numpy=lambda a: a))
     monkeypatch.setattr(image.io, "NodeOutput", lambda *a, **kw: a)
@@ -140,7 +139,7 @@ def test_custom_aspect_and_recovery_match_with_one_mask_for_batch(crop):
         assert (result[:, 1:3, 1:3, 3] > .9).all()
     np.testing.assert_array_equal(result[0], result[1])
     assert image._submit.await_count == 2
-    image._recent.clear()
+    duplicates._recent.clear()
     recovered, report, _ = retrieve("one,two", mask, crop_to_fill=crop)
     np.testing.assert_array_equal(recovered, result)
     assert "RGBA" in report and image._submit.await_count == 2

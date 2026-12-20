@@ -60,7 +60,12 @@ settings.load_profile("dev")
 
 @pytest.fixture(autouse=True)
 def _history_directory(monkeypatch, tmp_path_factory):
+    from topaz_api import duplicates
+
+    duplicates._recent.clear()
     directory = tmp_path_factory.mktemp("profile")
     monkeypatch.setattr(sys.modules["folder_paths"], "get_user_directory", lambda: str(directory))
     monkeypatch.delenv("TOPAZ_API_DISABLE_HISTORY", raising=False)
-    return directory
+    yield directory
+    assert not duplicates._active
+    duplicates._recent.clear()

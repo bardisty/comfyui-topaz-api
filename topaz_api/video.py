@@ -12,7 +12,7 @@ import comfy.model_management
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from . import history, metadata, video_audio, video_jobs, video_upload
+from . import duplicates, history, metadata, video_audio, video_jobs, video_upload
 from .account import credit_balance
 from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key
 from .dimensions import OutputSizeError, custom_size, size_inputs
@@ -398,10 +398,17 @@ def _api_session(key):
 
 
 async def _finish(session, rid, workdir, filename_prefix, *, entry, started, plan, details=None, quote=None, max_credits=0,
-                  expected_size=None, output=None, source_audio=None):
+                  expected_size=None, output=None, source_audio=None, reused=False):
     path = os.path.join(workdir, "result")
-    recovering = details is None
-    status = await video_jobs.receive(session, API, rid, path, recovering=recovering, entry=entry)
+    retrieving = details is None
+    recovering = retrieving or reused
+    try:
+        status = await video_jobs.receive(session, API, rid, path, recovering=recovering, entry=entry)
+    except RuntimeError as exc:
+        if reused:
+            raise RuntimeError(f"Found a matching video job. No new render submitted. {exc} "
+                               "Choose an unused render_version only if you want a new paid job.") from None
+        raise
     try:
         delivered = video_jobs.media_info(path)
         width, height, container = delivered["width"], delivered["height"], delivered["container"]
@@ -417,6 +424,8 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, started, pla
     await entry.update("complete", size=(width, height), filename=filename)
     if details is None:
         details = [f"Retrieved {width}×{height} {container.upper()} from an existing job. No new render submitted."]
+    elif reused:
+        details.insert(0, "Reused a matching video job. No new render submitted. The estimate is for the original job.")
     if expected_size and expected_size != (width, height):
         details.append(f"WARNING Requested {expected_size[0]}×{expected_size[1]}, received {width}×{height}.")
     details.extend(video_audio.saved_details(delivered["audio_codecs"], output, source_audio))
@@ -432,7 +441,7 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, started, pla
     ])
     logging.info("Topaz request %s saved as %s", rid, filename)
     result = ui.SavedResult(filename, subfolder, io.FolderType.output)
-    data = metadata.document("video", "retrieve" if recovering else "upscale", started, **plan,
+    data = metadata.document("video", "retrieve" if retrieving else "upscale", started, **plan,
                              items=[dict(id=rid, model=plan["model"], reused=recovering)],
                              output=dict(delivered, filename=os.path.basename(filename)),
                              estimate=cost, initial=None if recovering else quote)
@@ -451,7 +460,8 @@ class TopazVideoUpscale(io.ComfyNode):
             category="Topaz API/Video",
             description="Enhance or interpolate video in Topaz's cloud. Connect Load Video for a local preview "
                         "of input and output dimensions and timing. Use Estimate credits for a connected MP4, "
-                        "or enable estimate_only to get a quote for any VIDEO input. Paid runs check max_credits "
+                        "or enable estimate_only to get a quote for any VIDEO input. Matching jobs are reused. "
+                        "Choose a new render_version for another paid render. Paid runs check max_credits "
                         "before upload and save Topaz's file without re-encoding it. The key comes from "
                         "TOPAZ_API_KEY or <user dir>/topaz_api_key.txt.",
             inputs=[
@@ -487,6 +497,7 @@ class TopazVideoUpscale(io.ComfyNode):
                                tooltip="Copy keeps the upload's audio. Convert asks Topaz to change the codec. "
                                        "Remove strips audio locally before upload. For slow motion, check sync "
                                        "or add retimed audio afterwards."),
+                duplicates.version_input(),
             ],
             outputs=[io.Video.Output(display_name="video"),
                      io.String.Output(display_name="report", tooltip="The node's report as text (it also shows on the node after a run)."),
@@ -502,8 +513,9 @@ class TopazVideoUpscale(io.ComfyNode):
     @classmethod
     async def execute(cls, video: Input.Video, model, resolution, interpolation, encoder, compression, filename_prefix,
                       upload_crf=10, max_credits=0, estimate_only=False, output_width=0, output_height=0,
-                      audio="Copy") -> io.NodeOutput:
+                      audio="Copy", render_version=0) -> io.NodeOutput:
         started = time.monotonic()
+        duplicates.check_version(render_version)
         check_limit(max_credits)
         video_audio.fields(audio)
         if type(estimate_only) is not bool:
@@ -534,33 +546,52 @@ class TopazVideoUpscale(io.ComfyNode):
                     data = metadata.document("video", "estimate", started, **plan, items=[], output=None, estimate=cost)
                     return io.NodeOutput(ExecutionBlocker(None), report, data, ui={"text": (report,)})
 
-                # Only this request's own quote can authorize its paid acceptance.
-                created = await _json(s, "POST", API + "/", json=body)
-                quote = credit_range(created)
-                warning = limit_warning(quote, max_credits)
-                if max_credits and warning:
-                    raise ValueError(f"{warning} No credits reserved or video uploaded.")
-                if _interrupted():
-                    raise comfy.model_management.InterruptProcessingException("Stopped before accepting the Topaz quote.")
-                try:
-                    rid = video_jobs.request_id(created.get("requestId") if isinstance(created, dict) else None)
-                except ValueError:
-                    raise RuntimeError("Topaz returned an invalid request ID. No job was accepted.") from None
-                logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
-                             rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
-                video_jobs.announce(rid, out_w, out_h)
-                entry = await history.record(key, "video", rid, plan["model"], (out_w, out_h), quote)
-                await cls._submit(s, rid, src_path, original, entry)
                 details = [
                     " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
                     "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
                         src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
                     *video_audio.request_details(body, source_audio),
                 ]
-                return await _finish(s, rid, workdir, filename_prefix, entry=entry, started=started, plan=plan,
-                                     details=details, quote=quote,
-                                     max_credits=max_credits, expected_size=(out_w, out_h), output=body["output"],
-                                     source_audio=source_audio)
+
+                def check():
+                    if _interrupted():
+                        raise comfy.model_management.InterruptProcessingException("Stopped before submitting the video.")
+
+                token = await duplicates.video_fingerprint(key, render_version, body, src_path, original, check)
+                async with duplicates.claim(key, "video", token, check) as job:
+                    reused = bool(job.id)
+                    if reused:
+                        rid = video_jobs.request_id(job.id)
+                        logging.info("Reusing matching Topaz request %s.", rid)
+                        video_jobs.announce(rid, out_w, out_h, reused=True)
+                    else:
+                        # Only this request's own quote can authorize its paid acceptance.
+                        created = await _json(s, "POST", API + "/", json=body)
+                        quote = credit_range(created)
+                        warning = limit_warning(quote, max_credits)
+                        if max_credits and warning:
+                            raise ValueError(f"{warning} No credits reserved or video uploaded.")
+                        check()
+                        try:
+                            rid = video_jobs.request_id(created.get("requestId") if isinstance(created, dict) else None)
+                        except ValueError:
+                            raise RuntimeError("Topaz returned an invalid request ID. No job was accepted.") from None
+                        logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
+                                     rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
+                        job.remember(rid, quote)
+                    entry = await history.record(key, "video", rid, plan["model"], (out_w, out_h), job.estimate,
+                                                 new=not reused, fingerprint=token)
+                    if not reused:
+                        if history.enabled() and not entry.scope:
+                            job.id = ""
+                            raise RuntimeError("Could not save the Topaz request ID for duplicate protection. "
+                                               "Check the ComfyUI user directory. No job was accepted.")
+                        video_jobs.announce(rid, out_w, out_h)
+                        await cls._submit(s, rid, src_path, original, entry)
+                    return await _finish(s, rid, workdir, filename_prefix, entry=entry, started=started, plan=plan,
+                                         details=details, quote=job.estimate, reused=reused,
+                                         max_credits=0 if reused else max_credits, expected_size=(out_w, out_h),
+                                         output=body["output"], source_audio=source_audio)
 
     @staticmethod
     async def _submit(session, rid, src_path, original, entry=None):

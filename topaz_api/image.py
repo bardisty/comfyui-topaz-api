@@ -1,13 +1,8 @@
 import asyncio
-import hashlib
-import json
 import logging
 import re
-import threading
 import time
-from collections import OrderedDict
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from io import BytesIO
 from urllib.parse import urljoin
 
@@ -19,7 +14,7 @@ import comfy.model_management
 import comfy.utils
 from comfy_api.latest import io
 
-from . import history, metadata
+from . import duplicates, history, metadata
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key
 from .dimensions import custom_size, size_inputs
 from .image_models import MODEL_GUIDE, MP_PER_CREDIT, model_options, request_fields
@@ -31,60 +26,6 @@ TIMEOUT_SECONDS = 3 * 3600
 MAX_SIDE = 32_000
 # Pillow refuses to open images above twice its decompression bomb warning threshold.
 MAX_PIXELS = min(256_000_000, 2 * (Image.MAX_IMAGE_PIXELS or 256_000_000))
-
-
-@dataclass
-class _Job:
-    pid: str = ""
-    created: float = 0
-
-
-# Re-fetch paid results after a partial failure or a Comfy cache miss. Keep no
-# pixels, credentials, prompts or signed links. Topaz retains results for 7 days.
-_recent = OrderedDict()
-_active = set()
-_lock = threading.Lock()
-
-
-@asynccontextmanager
-async def _claim(key, fields, index, data):
-    # Include position so repeated frames in one batch remain independent jobs.
-    digest = hashlib.sha256(key.encode()).digest()
-    fingerprint = hashlib.sha256(digest + json.dumps([fields, index], sort_keys=True).encode())
-    fingerprint.update(data)
-    token = fingerprint.digest()
-    waited = False
-    while True:
-        _check_interrupt()
-        with _lock:
-            if token not in _active:
-                job = _recent.pop(token, None)
-                if job is None or time.time() - job.created >= 6 * 86400:
-                    if waited:
-                        raise RuntimeError("An identical submission ended without a reusable ID. Check Topaz before retrying.")
-                    job = _Job()
-                _active.add(token)
-                break
-        # Never submit automatically after another prompt's ambiguous failure.
-        waited = True
-        await asyncio.sleep(0.5)
-    reused = bool(job.pid)
-    try:
-        yield job
-    except TopazHTTPError as exc:
-        # A newly accepted job may not yet be visible to the status endpoint.
-        # Preserve its ID for recovery instead of encouraging a second POST.
-        if reused and job.pid and exc.status in (404, 410):
-            pid, job.pid = job.pid, ""
-            raise RuntimeError(f"Topaz no longer has job {pid}. A new run may charge again.") from None
-        raise
-    finally:
-        with _lock:
-            _active.remove(token)
-            if job.pid:
-                _recent[token] = job
-                if len(_recent) > 4096:
-                    _recent.popitem(last=False)
 
 
 def plan_batch(shape, model, scale, max_credits, output_width=0, output_height=0):
@@ -216,12 +157,12 @@ async def _poll(session, process_id, progress, index, remaining=None, entry=None
 
 
 async def _cancel(session, job):
-    pid = job.pid
+    pid = job.id
     try:
         async with session.delete(f"{API}/cancel/{pid}", allow_redirects=False,
                                   timeout=aiohttp.ClientTimeout(total=10)) as response:
             if response.status == 204:
-                job.pid = ""
+                job.id = ""
                 logging.warning("Topaz confirmed cancellation of %s. Partial charges may apply.", pid)
                 return
     except (aiohttp.ClientError, asyncio.TimeoutError):
@@ -238,16 +179,16 @@ async def _wait(session, job, progress, index, remaining, entry=None):
             raise _StopJob("Topaz exceeded the three-hour wait. Check the dashboard for billing status.")
 
     try:
-        return await _interruptible(_poll(session, job.pid, progress, index, remaining, entry), check)
+        return await _interruptible(_poll(session, job.id, progress, index, remaining, entry), check)
     except _JobFailed:
-        job.pid = ""
+        job.id = ""
         raise
     except (comfy.model_management.InterruptProcessingException, asyncio.CancelledError, _StopJob) as exc:
         await _cancel(session, job)
-        if entry and not job.pid:
+        if entry and not job.id:
             await entry.update("canceled")
         if isinstance(exc, _StopJob):
-            outcome = ("Cancellation unconfirmed. The job may still be billed." if job.pid else
+            outcome = ("Cancellation unconfirmed. The job may still be billed." if job.id else
                        "Topaz confirmed cancellation. Partial charges may apply.")
             raise _StopJob(f"{exc} {outcome}") from None
         raise
@@ -323,7 +264,8 @@ class TopazImageUpscale(io.ComfyNode):
             search_aliases=["topaz", "gigapixel", "upscale", "standard", "wonder", "bloom", "super resolution",
                             "restore photo", "transparent PNG", "alpha", "high fidelity", "art & cgi", "text & shapes",
                             "recover", "detail faces", "redefine"],
-            description="Upscale an image or batch with your own Topaz key. Each new job uses Topaz credits. "
+            description="Upscale an image or batch with your own Topaz key. Matching jobs are reused. "
+                        "Choose a new render_version for another paid render. "
                         "For transparency, connect both IMAGE and MASK from Load Image. Save Image keeps the alpha.",
             inputs=[
                 io.Image.Input("image"),
@@ -346,16 +288,18 @@ class TopazImageUpscale(io.ComfyNode):
                 io.Mask.Input("mask", optional=True,
                               tooltip="Connect MASK from Load Image to keep transparency. White is transparent. "
                                       "Use one mask or one per image. Leave disconnected for RGBA input."),
+                duplicates.version_input(),
             ],
             outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report"), metadata.socket()],
         )
 
     @classmethod
     async def execute(cls, image, model, scale, max_credits=0, output_width=0, output_height=0,
-                      crop_to_fill=False, mask=None) -> io.NodeOutput:
+                      crop_to_fill=False, mask=None, render_version=0) -> io.NodeOutput:
         import torch
 
         started = time.monotonic()
+        duplicates.check_version(render_version)
         name = model["model"]
         width, height, estimate = plan_batch(image.shape, name, scale, max_credits, output_width, output_height)
         if type(crop_to_fill) is not bool:
@@ -376,29 +320,40 @@ class TopazImageUpscale(io.ComfyNode):
                 try:
                     _check_interrupt()
                     data = _png(frame, None if alpha is None else alpha[index])
-                    async with _claim(key, fields, index, data) as job:
-                        remaining = None
-                        new = not job.pid
-                        if job.pid:
-                            reused += 1
-                        else:
+                    token = duplicates.image_fingerprint(key, render_version, endpoint, fields, index, data)
+                    async with duplicates.claim(key, "image", token, _check_interrupt) as job:
+                        new = not job.id
+                        if new:
                             if max_credits and used + each > max_credits:
                                 raise ValueError("Topaz reported higher costs. Stopping before exceeding max_credits.")
+                            job.remember(await _submit(api, endpoint, fields, data))
+                        elif not valid_process_id(job.id):
+                            raise RuntimeError("Invalid matching process ID in Topaz job history. Check the original job.")
+                        ids.append(job.id)
+                        logging.info("Topaz %s image %d/%d: %s%s", name, index + 1, batch, job.id, "" if new else " (reused)")
+                        entry = await history.record(key, "image", job.id, name, (width, height), (each, each),
+                                                     new=new, fingerprint=token)
+                        if new:
+                            if history.enabled() and not entry.scope:
+                                warnings.append(f"WARNING Could not save image {index + 1} to history. "
+                                                "Keep its ID for recovery after a restart.")
                             remaining = max_credits - used if max_credits else None
-                            job.pid = await _submit(api, endpoint, fields, data)
-                            job.created = time.time()
-                        ids.append(job.pid)
-                        logging.info("Topaz %s image %d/%d: %s", name, index + 1, batch, job.pid)
-                        entry = await history.record(key, "image", job.pid, name, (width, height), (each, each), new=new)
-                        status = await _wait(api, job, progress, index, remaining, entry)
-                        cost = _credits(status)
+                            cost = _credits(await _wait(api, job, progress, index, remaining, entry))
+                        else:
+                            reused += 1
+                            try:
+                                pixels, cost = await _retrieve(api, storage, job.id, progress, index, entry, matched=True)
+                            except _JobFailed:
+                                job.id = ""
+                                raise
                         costs.append(cost)
-                        items.append(dict(id=job.pid, model=name, estimated_credits=each,
+                        items.append(dict(id=job.id, model=name, estimated_credits=each,
                                           reported_credits=cost, reused=not new))
                         used += each if cost is None else cost
                         if cost is not None and cost != each:
                             warnings.append(f"WARNING Image {index + 1}: Topaz reported {cost} credits, expected {each}.")
-                        pixels = await _interruptible(_download(api, storage, job.pid), _check_interrupt)
+                        if new:
+                            pixels = await _interruptible(_download(api, storage, job.id), _check_interrupt)
                     oh, ow, _ = pixels.shape
                     await entry.update("complete", credits=cost, size=(ow, oh))
                     if index == 0 and (ow, oh) != (width, height):
@@ -443,7 +398,7 @@ def _process_ids(value):
     return ids
 
 
-async def _retrieve(api, storage, pid, progress, index, entry):
+async def _retrieve(api, storage, pid, progress, index, entry, *, matched=False):
     stage = "check status"
     try:
         # _wait can cancel a submitted job on Stop or timeout. Recovery is read-only.
@@ -456,6 +411,14 @@ async def _retrieve(api, storage, pid, progress, index, entry):
         raise
     except TopazHTTPError as exc:
         if exc.status in (404, 410):
+            # 404 can mean a newly accepted job is not visible yet. Only a
+            # definitive 410 on the status endpoint invalidates a matching ID.
+            if matched and stage == "check status" and exc.status == 410:
+                await entry.update("expired")
+                raise _JobFailed(f"Topaz no longer has job {pid}. A new run may charge again.") from None
+            if matched:
+                raise RuntimeError(f"Could not retrieve matching image {pid}. Check the job in Topaz. "
+                                   "Choose an unused render_version only for a new paid batch.") from None
             raise RuntimeError("Image not found or expired. Check the process ID and Topaz account.") from None
         hint = " Check the key and account." if exc.status in (401, 403) else ""
         raise RuntimeError(f"Could not {stage} (HTTP {exc.status}).{hint}") from None

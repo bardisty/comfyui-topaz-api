@@ -56,11 +56,13 @@ class Element extends EventTarget {
     this.tag = tag;
   }
   children = [];
-  style = {};
+  style = { setProperty(name, value) { this[name] = value; } };
   dataset = {};
   fields = {};
   value = "";
   classList = { toggle() {} };
+  closest() { return null; }
+  matches() { return false; }
   querySelector(selector) {
     if (selector === "section") return this.children.find(c => c.tag === "section");
     if (selector === ".pick") return this.querySelector("section")?.children.at(-1)?.children.find(c => c.className === "pick");
@@ -73,7 +75,7 @@ class Element extends EventTarget {
   showModal() { this.open = true; }
   close() { this.open = false; this.dispatchEvent(new Event("close")); }
   remove() { this.removed = true; }
-  focus() {}
+  focus() { document.activeElement = this; }
 }
 globalThis.document = {
   createElement: tag => new Element(tag),
@@ -83,7 +85,10 @@ globalThis.document = {
 const find = name => dialog.querySelector(name);
 const open = extension.commands[0].function;
 const response = jobs => ({ ok: true, json: async () => ({ jobs, days: 30, limit: 500 }) });
-test.afterEach(() => dialog?.close());
+test.afterEach(() => {
+  dialog?.close();
+  document.activeElement = null;
+});
 
 function actions(index) {
   const row = find(".jobs").children[index];
@@ -214,7 +219,7 @@ test("direct usage command handles invalid dates, cleared history and key change
   await find(".confirm").children[2].children[1].onclick();
   find(".switch").onclick();
   assert.ok(find(".export").disabled && usage(".usage-results").hidden);
-  assert.match(usage(".usage-message").textContent, /No jobs/);
+  assert.match(usage(".empty-heading").textContent, /No jobs/);
   api.fetchApi = async () => response([{ ...image, created: Date.now() }]);
   await find(".reload").onclick();
   assert.ok(!find(".export").disabled);
@@ -223,6 +228,83 @@ test("direct usage command handles invalid dates, cleared history and key change
   assert.ok(find(".export").disabled && usage(".usage-results").hidden);
   assert.equal(find(".export").onclick, null);
   assert.match(find(".notice").textContent, /API key/);
+  assert.equal(usage(".controls").disabled, true);
+});
+
+test("the day slider, step buttons and pointer share one day and respect keyboard focus", async () => {
+  api.fetchApi = async () => response([{ ...image, created: Date.now() }]);
+  await extension.commands[1].function();
+  const usage = selector => find(".usage-view").querySelector(selector);
+  const slider = usage(".day-slider"), back = usage(".previous-day"), forward = usage(".next-day");
+  assert.equal(slider.value, "6");
+  assert.match(slider["aria-valuetext"], /1 job, 0 reported, No estimate/);
+  assert.equal(forward["aria-disabled"], "true");
+  forward.onclick();
+  assert.equal(slider.value, "6");
+  back.onclick();
+  assert.equal(slider.value, "5");
+  assert.equal(usage(".day-detail").children[1].textContent, "0 jobs");
+  slider.value = "0";
+  slider.oninput();
+  back.onclick();
+  assert.equal(slider.value, "0");
+  assert.equal(back["aria-disabled"], "true");
+  slider.getBoundingClientRect = () => ({ left: 100, width: 700 });
+  slider.onpointermove({ pointerType: "touch", clientX: 755 });
+  assert.equal(slider.value, "0");
+  slider.onpointermove({ pointerType: "mouse", clientX: 460 });
+  assert.equal(slider.value, "3");
+  slider.matches = () => true;
+  slider.onpointermove({ pointerType: "mouse", clientX: 755 });
+  assert.equal(slider.value, "3");
+  assert.equal(usage(".plot").children.filter(day => day.className === "day current").length, 1);
+  usage(".period").value = "1";
+  usage(".period").onchange();
+  assert.ok(slider.hidden && back.hidden && forward.hidden);
+});
+
+test("opening and reloading keep focus inside the dialog without overriding a user's next choice", async () => {
+  let finish;
+  api.fetchApi = () => new Promise(resolve => { finish = () => resolve(response([])); });
+  const opening = extension.commands[1].function();
+  assert.equal(document.activeElement, find("#topaz-history-title"));
+  finish();
+  await opening;
+  assert.equal(document.activeElement, find(".period"));
+  const reload = find(".reload");
+  reload.focus();
+  const loading = reload.onclick();
+  assert.equal(document.activeElement, find("#topaz-history-title"));
+  finish();
+  await loading;
+  assert.equal(document.activeElement, reload);
+  const again = reload.onclick();
+  find(".close").focus();
+  finish();
+  await again;
+  assert.equal(document.activeElement, find(".close"));
+});
+
+test("resetting an invalid range restores all history and distinguishes missing prices from zero", async () => {
+  api.fetchApi = async () => response([{ ...image, created: Date.now(), credits: null, low: null, high: null }]);
+  await extension.commands[1].function();
+  const usage = selector => find(".usage-view").querySelector(selector);
+  assert.ok(usage(".trend").hidden && !usage(".unpriced").hidden);
+  assert.equal(usage(".report-total").textContent, "—");
+  usage(".period").value = "custom";
+  usage(".start").value = "";
+  usage(".period").onchange();
+  assert.equal(usage(".start")["aria-invalid"], "true");
+  assert.equal(usage(".reset-filters").hidden, false);
+  usage(".reset-filters").onclick();
+  assert.equal(usage(".period").value, "all");
+  assert.equal(usage(".start")["aria-invalid"], "false");
+  assert.equal(document.activeElement, usage(".period"));
+  assert.ok(!usage(".usage-results").hidden && usage(".reset-filters").hidden);
+  api.fetchApi = async () => response([{ ...image, created: Date.now() }]);
+  await find(".reload").onclick();
+  assert.ok(!usage(".trend").hidden && usage(".unpriced").hidden);
+  assert.equal(usage(".report-total").textContent, "0");
 });
 
 test("errors never display private API messages and closing aborts a pending history request", async () => {

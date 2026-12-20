@@ -479,14 +479,14 @@ The host keeps the latest **500 jobs for up to 30 days** per ComfyUI profile and
 
 ## Credit usage
 
-Open **Help → Topaz API: Credit usage** or click **Credit usage** in [Job history](#job-history). The dashboard starts with the last seven days. Filter by media type, model or local submission date. Choose **All retained history** to see everything still on this host for your profile and key.
+Open **Help → Topaz API: Credit usage** or click **Credit usage** in [Job history](#job-history). The dashboard starts with the last seven days. Filter by media type, model or local submission date. Choose **All history** to include the full date range for your profile and key.
 
 <img src="docs/images/credit-usage.png" width="760" alt="Sample ComfyUI credit usage dashboard showing 40 reported credits for 40 images and an estimated 32 to 47 credits for five videos, with daily bars and totals by model.">
 
 Each completed job counts once, even if you retrieve it again or its download expires. A batch of four images counts as four jobs.
 
 - **Reported credits** come from completed images for which Topaz returned a cost, including zero.
-- **Estimated credits** cover videos and images without a reported cost. The bars show the upper estimate. Hover over a day, tap it or use the arrow keys to see the range.
+- **Estimated credits** cover videos and images without a reported cost. Striped bars show the upper estimate. Hover over a day, tap the chart or use the previous and next buttons to see the range. With the chart focused, use the arrow keys to step through days or Home and End to jump to either end.
 - The **Completed jobs** count includes jobs with unknown costs. A dash means no amount is available.
 
 **Export CSV** saves the filtered totals by date, media type and model. Export before clearing history or reaching the [retention limits](#job-history) if you want a longer record. **Reload** reads local history. To check an individual job with Topaz, use **Refresh status** in Job history.

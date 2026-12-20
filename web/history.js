@@ -171,6 +171,7 @@ function download(blob, id) {
 
 function showHistory(showUsage = false) {
   if (document.querySelector("dialog.topaz-history[open]")) return;
+  const opener = document.activeElement;
   const dialog = element("dialog", "", "topaz-history");
   dialog.setAttribute("aria-labelledby", "topaz-history-title");
   dialog.innerHTML = markup;
@@ -180,26 +181,38 @@ function showHistory(showUsage = false) {
   let jobs = [], limit = pageSize, busy = false;
   let retention, updateUsage;
   const selected = new Set();
-  const say = message => { find(".notice").textContent = message; };
+  const say = (message, loading = false) => {
+    find(".notice").textContent = message;
+    if (showUsage) {
+      find(".usage-hint").textContent = (retention && message) || "Check your Topaz account for final charges.";
+      if (!retention) {
+        find(".empty-heading").textContent = loading || !message ? "" : "Job history unavailable";
+        find(".usage-message").textContent = message;
+      }
+    }
+  };
   const reload = () => request({ action: "list" });
 
   function updateHeader() {
-    find(".retention").textContent = retention ?
-      (showUsage ? "Local history for this profile and key. Up to " : "Last known status for up to ") +
-      retention.limit + " jobs over " + retention.days + " days." : "";
+    const scope = showUsage ? "Local history for this profile and key. " : "";
+    find(".retention").textContent = scope + (retention ?
+      (showUsage ? "Up to " : "Last known status for up to ") + retention.limit + " jobs over " + retention.days + " days." : "");
   }
 
   function switchView() {
+    dialog.classList.toggle("show-usage", showUsage);
     find("#topaz-history-title").textContent = showUsage ? "Topaz credit usage" : "Topaz job history";
     find(".switch").textContent = showUsage ? "Job history" : "Credit usage";
     find(".reload").textContent = showUsage ? "Reload" : "Reload list";
     find(".history-view").hidden = find(".clear").hidden = find(".count").hidden = showUsage;
     find(".usage-view").hidden = find(".export").hidden = find(".usage-hint").hidden = !showUsage;
+    find(".notice").hidden = showUsage;
     updateHeader();
     if (showUsage && !updateUsage) {
       updateUsage = createUsage(find(".usage-view"), find(".export"));
       updateUsage(jobs, retention?.days);
     }
+    say(find(".notice").textContent);
   }
 
   function setHistory(data) {
@@ -305,9 +318,12 @@ function showHistory(showUsage = false) {
     if (busy || !dialog.open) return;
     busy = true;
     const action = body.action;
-    const focus = document.activeElement?.closest("details")?.dataset.seq;
+    const active = document.activeElement;
+    const focus = active?.closest("details")?.dataset.seq;
+    const reloading = active === find(".reload");
     const messages = { list: "Loading history…", refresh: "Checking with Topaz…", remove: "Removing entries…", download: "Downloading image…" };
-    say(messages[action]);
+    say(messages[action], true);
+    if (reloading) find("#topaz-history-title").focus({ preventScroll: true });
     find("fieldset").disabled = true;
     find(".switch").disabled = true;
     try {
@@ -339,7 +355,12 @@ function showHistory(showUsage = false) {
     } finally {
       find("fieldset").disabled = find(".switch").disabled = busy = false;
       find(".clear").disabled = !jobs.length;
-      if (focus && dialog.open) {
+      // Disabling a focused control drops focus onto the page. Only restore
+      // it if the user hasn't moved elsewhere while waiting for the host.
+      if (dialog.open && document.activeElement === find("#topaz-history-title")) {
+        const target = reloading || !retention ? find(".reload") : showUsage ? find(".period") : search;
+        target.focus();
+      } else if (focus && dialog.open) {
         const row = [...list.querySelectorAll("details")].find(r => r.dataset.seq === focus);
         (row?.querySelector("summary") || search).focus({ preventScroll: true });
       }
@@ -360,9 +381,15 @@ function showHistory(showUsage = false) {
   dialog.addEventListener("close", () => {
     controller.abort();
     dialog.remove();
+    if (document.activeElement === document.body) {
+      // ComfyUI removes the Help item when the menu closes.
+      const target = opener?.isConnected && opener !== document.body ? opener : document.querySelector('button[aria-label="Menu"]');
+      target?.focus({ preventScroll: true });
+    }
   }, { once: true });
   document.body.append(dialog);
   dialog.showModal();
+  find("#topaz-history-title").focus({ preventScroll: true });
   return reload();
 }
 
@@ -375,19 +402,36 @@ const markup = `
       border:1px solid var(--border-color,#555); border-radius:12px; box-shadow:0 16px 56px #0005 }
     .topaz-history::backdrop,.topaz-history .confirm::backdrop { background:#0007 }
     .topaz-history [hidden] { display:none !important }
-    .topaz-history .switch { font-size:13px }
-    .topaz-history .usage-hint { flex:1 1 190px; font-size:12px; opacity:.8 }
+    .topaz-history .switch { font-size:13px; flex:none }
+    .topaz-history .usage-hint { flex:1 1 170px; font-size:13px; opacity:.84 }
+    .topaz-history.show-usage[open] { display:flex; flex-direction:column; height:min(792px,calc(100dvh - 32px)) }
+    .topaz-history.show-usage > fieldset { display:flex; flex-direction:column; flex:1 0 auto }
+    .topaz-history.show-usage .retention { min-height:19px; flex:none; margin-top:4px }
+    .topaz-history.show-usage footer { margin-top:12px }
+    .topaz-history.show-usage footer .export:enabled { background:var(--input-text,#eee);
+      color:var(--comfy-menu-bg,#222); border-color:transparent; font-weight:600 }
+    .topaz-history.show-usage :is(input,select,button:not(.close)) {
+      border-color:color-mix(in srgb,currentColor 52%,var(--comfy-menu-bg,#222)) }
     .topaz-history .confirm { width:min(410px,92vw) }
     .topaz-history header,.topaz-history footer,.topaz-history .filters,.topaz-history .identifier,
     .topaz-history .actions { display:flex; align-items:center; gap:8px }
-    .topaz-history h2,.topaz-history h3 { margin:0 auto 0 0; font:600 18px/1.4 system-ui }
-    .topaz-history :is(input,button,select) { padding:6px 10px; min-height:32px; min-width:0; font:inherit;
+    .topaz-history h2,.topaz-history h3 { margin:0 auto 0 0; font:600 18px/1.3 system-ui; text-wrap:balance }
+    .topaz-history :is(input,button,select) { padding:6px 10px; min-height:44px; min-width:0; font:inherit;
+      touch-action:manipulation; box-sizing:border-box;
       border-radius:6px; color:inherit; border:1px solid var(--border-color,#666); background:var(--comfy-input-bg,#333) }
     .topaz-history :is(button,select,summary) { cursor:pointer }
-    .topaz-history :is(button:enabled,summary):hover { background:var(--comfy-input-bg-hover,#8883) }
-    .topaz-history :disabled { opacity:.65; cursor:default }
-    .topaz-history :focus-visible { outline:2px solid var(--p-primary-color,#65afff); outline-offset:-2px }
-    .topaz-history .close { font-size:22px; background:none; border:0; padding:0 6px }
+    @media (hover:hover) and (pointer:fine) {
+      .topaz-history :is(button:enabled:not([aria-disabled=true]),summary):hover { background:var(--comfy-input-bg-hover,#8883) }
+      .topaz-history.show-usage footer .export:enabled:hover { opacity:.86 }
+      .topaz-history button.danger:enabled:hover { background:#98242a }
+    }
+    @media (pointer:coarse) {
+      .topaz-history :is(input,select) { font-size:16px }
+    }
+    .topaz-history :is(input:not([type=range]),select,button):is(:disabled,[aria-disabled=true]) { opacity:.65; cursor:default }
+    .topaz-history :focus-visible { outline:2px solid currentColor; outline-offset:-3px }
+    .topaz-history h2:focus-visible { outline-offset:2px }
+    .topaz-history .close { font-size:22px; background:none; border:0; padding:0; min-width:44px }
     .topaz-history fieldset { margin:0; padding:0; border:none; min-width:0 }
     .topaz-history .filters { margin:16px 0 12px; flex-wrap:wrap }
     .topaz-history input { flex:1 1 200px }
@@ -422,7 +466,6 @@ const markup = `
     .topaz-history .actions { flex-wrap:wrap; font-size:13px }
     .topaz-history .remove,.topaz-history .danger { margin-left:auto }
     .topaz-history button.danger { color:#fff; background:#b32d34; border-color:#b32d34 }
-    .topaz-history button.danger:hover { background:#98242a }
     .topaz-history footer { margin-top:14px; flex-wrap:wrap; font-size:13px }
     .topaz-history footer span { margin-right:auto }
     .topaz-history .notice:not(:empty),.topaz-history .retention { margin-top:8px; font-size:13px }
@@ -435,10 +478,19 @@ const markup = `
       .topaz-history .cost { text-align:left; font-size:13px }
       .topaz-history .cost small { font-size:11px }
       .topaz-history .jobs { max-height:42vh }
+      .topaz-history.show-usage .usage-hint { flex-basis:100% }
+    }
+    @media (max-width:450px) {
+      .topaz-history.show-usage .retention { min-height:2.9em }
+    }
+    @media (max-width:370px) {
+      .topaz-history header { gap:4px }
+      .topaz-history h2 { font-size:16px }
+      .topaz-history .switch { padding-inline:6px }
     }
   </style>
   <header>
-    <h2 id="topaz-history-title">Topaz job history</h2>
+    <h2 id="topaz-history-title" tabindex="-1" autofocus>Topaz job history</h2>
     <button type="button" class="switch">Credit usage</button>
     <button type="button" class="close" aria-label="Close">×</button>
   </header>
@@ -446,7 +498,7 @@ const markup = `
   <fieldset>
     <div class="history-view">
       <div class="filters">
-        <input type="search" placeholder="Search model, ID, size or filename" aria-label="Search jobs" autofocus>
+        <input type="search" placeholder="Search model, ID, size or filename" aria-label="Search jobs">
         <select class="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
         <select class="status" aria-label="Status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="stopped">Stopped or expired</option></select>
       </div>
@@ -457,7 +509,7 @@ const markup = `
     <footer>
       <span class="count"></span>
       <button type="button" class="clear" disabled>Clear history…</button>
-      <span class="usage-hint" hidden>Check your Topaz account for final charges.</span>
+      <span class="usage-hint" role="status" hidden></span>
       <button type="button" class="export" disabled hidden>Export CSV</button>
       <button type="button" class="reload">Reload list</button>
     </footer>

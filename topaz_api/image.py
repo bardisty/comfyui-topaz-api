@@ -22,21 +22,12 @@ from comfy_api.latest import io
 from . import history
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key
 from .dimensions import custom_size, size_inputs
+from .image_models import MODEL_GUIDE, MP_PER_CREDIT, model_options, request_fields
 from .transparency import apply_alpha, fill_hidden, source_alpha
 
 API = "https://api.topazlabs.com/image/v1"
 # Allow for queueing in addition to Topaz's processing limits (up to ~90 minutes).
 TIMEOUT_SECONDS = 3 * 3600
-# Per-model rates from developer.topazlabs.com/image-models/upscaling-and-enhancement.
-MP_PER_CREDIT = {"Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2}
-MODEL_GUIDE = [
-    dict(model="Standard 2", goal="Enlarge a photo or graphic",
-         tip="Keep the original detail. Adjust sharpening, noise and compression separately."),
-    dict(model="Wonder 4", goal="Restore an old or blurry photo",
-         tip="Let the model handle the repairs. Check faces and fine details for changes."),
-    dict(model="Bloom 2", goal="Add texture to artwork",
-         tip="Bloom can invent detail. Try low creativity first and add a prompt if needed."),
-]
 MAX_SIDE = 32_000
 # Pillow refuses to open images above twice its decompression bomb warning threshold.
 MAX_PIXELS = min(256_000_000, 2 * (Image.MAX_IMAGE_PIXELS or 256_000_000))
@@ -117,32 +108,6 @@ def plan_batch(shape, model, scale, max_credits, output_width=0, output_height=0
         raise ValueError(f"Estimated {cost} Topaz credits for {batch} image(s) exceeds max_credits "
                          f"({max_credits}). No images uploaded.")
     return width, height, cost
-
-
-def request_fields(model, width, height, *, crop_to_fill=False):
-    name = model["model"]
-    fields = {"model": name, "output_width": str(width), "output_height": str(height), "output_format": "png"}
-    if crop_to_fill:
-        fields["crop_to_fill"] = "true"
-    if name == "Standard 2":
-        fields["model"] = "Standard V2"
-        for key in ("sharpen", "denoise", "fix_compression"):
-            value = model.get(key, 0.5)
-            if type(value) not in (int, float) or not 0 <= value <= 1:
-                raise ValueError(f"{key} must be between 0 and 1.")
-            fields[key] = str(round(float(value), 4))
-        return "/enhance/async", fields
-    if name == "Bloom 2":
-        for key, default, maximum in (("creativity", 3, 9), ("seed", 2, 2000)):
-            value = model.get(key, default)
-            if type(value) is not int or not 1 <= value <= maximum:
-                raise ValueError(f"{key} must be an integer between 1 and {maximum}.")
-            fields[key] = str(value)
-        prompt = (model.get("prompt") or "").strip()
-        fields["autoprompt"] = "false" if prompt else "true"
-        if prompt:
-            fields["prompt"] = prompt
-    return "/enhance-gen/async", fields
 
 
 def _png(frame, alpha=None):
@@ -351,32 +316,21 @@ def _add_image(output, pixels, index, batch, alpha, crop):
 class TopazImageUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
-        sliders = [io.Float.Input(name, default=0.5, min=0.0, max=1.0, step=0.01,
-                                  display_mode=io.NumberDisplay.slider)
-                   for name in ("sharpen", "denoise", "fix_compression")]
         return io.Schema(
             node_id="TopazAPIImageUpscale",
             display_name="Topaz API: Image Upscale (own key)",
             category="Topaz API/Image",
             search_aliases=["topaz", "gigapixel", "upscale", "standard", "wonder", "bloom", "super resolution",
-                            "restore photo", "transparent PNG", "alpha"],
+                            "restore photo", "transparent PNG", "alpha", "high fidelity", "art & cgi", "text & shapes",
+                            "recover", "detail faces", "redefine"],
             description="Upscale an image or batch with your own Topaz key. Each new job uses Topaz credits. "
                         "For transparency, connect both IMAGE and MASK from Load Image. Save Image keeps the alpha.",
             inputs=[
                 io.Image.Input("image"),
-                io.DynamicCombo.Input("model", options=[
-                    io.DynamicCombo.Option("Standard 2", sliders),
-                    io.DynamicCombo.Option("Wonder 4", []),
-                    io.DynamicCombo.Option("Bloom 2", [
-                        io.Int.Input("creativity", default=3, min=1, max=9,
-                                     tooltip="Higher values give Bloom more freedom to change the image."),
-                        io.String.Input("prompt", multiline=True, default="",
-                                        tooltip="Leave blank for an automatic prompt."),
-                        io.Int.Input("seed", default=2, min=1, max=2000),
-                    ]),
-                ], tooltip="Try Standard 2 for photos, Wonder 4 for restoration or Bloom 2 for creative detail. "
-                           "Use Help me choose a model to compare costs.",
-                   extra_dict={"topaz_guide": MODEL_GUIDE}),
+                io.DynamicCombo.Input("model", options=model_options(),
+                                      tooltip="Try Standard 2 for photos, Wonder 4 for restoration or Bloom 2 for "
+                                              "creative detail. Use Help me choose a model to compare costs.",
+                                      extra_dict={"topaz_guide": MODEL_GUIDE}),
                 io.Int.Input("scale", default=2, min=1, max=6, step=1,
                              tooltip="Multiply both dimensions when both output sizes are 0. Use 1 for original size.",
                              extra_dict={"topaz_rates": MP_PER_CREDIT, "topaz_max_side": MAX_SIDE,

@@ -183,6 +183,7 @@ In this [upscale and interpolate example](example_workflows/video-upscale-interp
 
 - **≈** marks an estimated frame count. A dash means the value is unknown or depends on a connected setting. Check any warnings about the model, encoder, interpolation or upload size before running.
 - **Refresh** reads the file again and clears the quote. Use it after replacing a file with another of the same name.
+- **Rotated videos** use the orientation you see during playback. For example, a 1920 × 1080 phone video tagged for a 90° turn shows as 1080 × 1920. At **2x source**, both the test clip and full video request 2160 × 3840. ComfyUI applies 90° and 270° turns when preparing a temporary MP4, which takes extra time and disk space and can re-encode audio. The original stays intact.
 - **MP4, MOV, M4V, MKV, WebM and AVI** files in the top level of the ComfyUI input folder support local inspection. For other sources, including **Create Video**, run with `estimate_only` on. The report includes the input details and actual size of the MP4 prepared for upload.
 
 ### Video audio
@@ -203,7 +204,7 @@ Use the `audio` menu on **Video Upscale**. A clip without an audio track stays s
 
 | Action | What happens |
 | --- | --- |
-| **Estimate credits** | Requests a **Full video** quote for an MP4 connected directly from **Load Video**. Uses the original file size even with **Remove** selected. No workflow runs. Changing the file or settings clears the quote. |
+| **Estimate credits** | Requests a **Full video** quote for an MP4 connected directly from **Load Video**. Uses the original file size before rotation or audio removal. No workflow runs. Changing the file or settings clears the quote. |
 | **Run** with `estimate_only` on | Uses the actual `VIDEO` input, connected settings and exact upload size after any conversion or audio removal. Returns the estimate through `report` and skips nodes that need this node's video output. Upstream and independent nodes can still run and incur costs. |
 | **Run** with `estimate_only` off | Checks for a [matching job](#duplicate-job-protection). For a new job, requests a fresh estimate and checks `max_credits` before accepting. This is the default for new nodes and existing workflows. |
 
@@ -396,7 +397,7 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 | `compression` | Low, Mid, or High for MP4 output. Low gives the largest file and best quality. This is separate from the Precision slider that repairs compression artifacts. |
 | `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. |
 | `render_range` | **Full video** (default) processes the connected input. **Test clip** shows `start_seconds` and `duration_seconds` and adds `_test` to the filename prefix. |
-| `upload_crf` | Advanced. H.264 quality for test clips, trimmed or cropped sources, generated videos and other conversions to MP4. Lower values preserve more detail. The default is 10. Audio removal does not re-encode the video track. |
+| `upload_crf` | Advanced. H.264 quality for test clips, rotated, trimmed or cropped sources, generated videos and other conversions to MP4. Lower values preserve more detail. The default is 10. Audio removal alone does not re-encode the video track. |
 | `render_version` | Advanced. Leave at **0** to [reuse matching jobs](#duplicate-job-protection). Choose an unused number for another paid render. |
 
 ## Costs and limits
@@ -458,7 +459,7 @@ During upload, the progress bar tracks bytes sent. If a connection drops or stor
 **Want another paid render with the same settings?** Open the node's advanced inputs and change `render_version` to a number you haven't used for that job, such as **1**. Keep it at **1** to retry that version. Switching back to **0** looks for the original job. This applies to the entire image batch and leaves model seeds unchanged.
 
 - **Images** match the uploaded PNG, processing settings and batch position. Keep the same order when resuming a batch. Changing a mask can change the uploaded colors. Image Upscale keeps the matches available at the start of the batch even if new jobs push them out of history during the run.
-- **Videos** match the prepared MP4 and processing settings, including audio and encoding. The node reads the file locally before requesting a paid render. A conversion that produces different bytes can lead to a new job. Estimate-only runs always get a quote and skip matching.
+- **Videos** match the prepared MP4 and processing settings, including audio and encoding. The node reads the file locally before requesting a paid render. A conversion that produces different bytes can lead to a new job. To recover a video submitted before the rotation fix, use [Retrieve Video](#recovering-video-jobs) with the original request ID. Estimate-only runs always get a quote and skip matching.
 - Changing only `max_credits` or `filename_prefix` preserves a match. Image Upscale still checks the full batch against your limit. A reused video saves another copy with the current prefix.
 
 **Check [Job history](#job-history) before retrying an interrupted run.** Matching survives restarts for jobs recorded since this feature was installed, while their history entries remain. Older jobs, missing IDs, a different profile or key, and removed or pruned records can lead to a new charge. If you have the ID and only want the existing result, use [Retrieve Image](#recovering-image-jobs) or [Retrieve Video](#recovering-video-jobs).

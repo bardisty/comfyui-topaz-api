@@ -14,10 +14,10 @@ from topaz_api import TopazAPIExtension, video, video_audio, video_preview
 SETTINGS = dict(model="Proteus", resolution="2x source", encoder="H265 10-bit", interpolation="off")
 
 
-def stream(**kwargs):
-    return SimpleNamespace(**(dict(width=1280, height=720, average_rate=Fraction(24), frames=120,
-                                  time_base=Fraction(1, 24), duration=120, codec_context=SimpleNamespace(name="h264"))
-                              | kwargs))
+def stream(width=1280, height=720, **kwargs):
+    codec = SimpleNamespace(name="h264", width=width, height=height, coded_side_data={})
+    return SimpleNamespace(**(dict(average_rate=Fraction(24), frames=120, time_base=Fraction(1, 24),
+                                  duration=120, codec_context=codec) | kwargs))
 
 
 def test_metadata_prefers_count_and_preserves_fractional_rates():

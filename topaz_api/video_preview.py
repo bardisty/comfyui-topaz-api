@@ -33,8 +33,8 @@ def _input_path(name, *, mp4_only=False):
 
 def _metadata(stream, container_seconds):
     # ComfyUI's get_frame_count can decode the entire clip as a fallback. The
-    # automatic panel uses stream metadata only and marks inferred counts.
-    width, height = stream.width, stream.height
+    # automatic panel uses stream timing only and marks inferred counts.
+    width, height = stream.codec_context.width, stream.codec_context.height
     if min(width, height) <= 0:
         raise ValueError("No video dimensions.")
     frames = stream.frames if stream.frames and stream.frames > 0 else None
@@ -62,6 +62,8 @@ def _source(name):
     with path.open("rb") as file, av.open(file, format=fmt, options={"protocol_whitelist": "none"}) as media:
         stream = media.streams.video[0]
         source = _metadata(stream, media.duration / av.time_base if media.duration else None)
+        if video_clips.swaps_axes(media):
+            source["width"], source["height"] = source["height"], source["width"]
         audio = video_audio.tracks(media.streams.audio)
         source.update(size=os.fstat(file.fileno()).st_size, codec=getattr(stream.codec_context, "name", None),
                       audio=bool(audio), audio_label=video_audio.label(audio))
@@ -126,7 +128,7 @@ async def info(request):
 
 
 def preview_request(data):
-    # Only direct MP4 inputs can be priced without rendering or transcoding.
+    # The button uses the original MP4 size, without rendering or transcoding.
     if video_clips.selection(data):
         raise ValueError("Run with estimate_only to price a test clip.")
     path = _input_path(data["file"], mp4_only=True)
@@ -136,17 +138,20 @@ def preview_request(data):
     limit = data["max_credits"]
     check_limit(limit)
     meta, filters = video_info(InputImpl.VideoFromFile(str(path)), data["model"], data["interpolation"])
+    rotated = video_clips.rotated_size(path)
+    if rotated:
+        meta = (*rotated, *meta[2:])
     body, _ = build_request((*meta, path.stat().st_size), filters, data["resolution"],
                             data["encoder"], data["compression"], data.get("output_width", 0),
                             data.get("output_height", 0), data.get("audio", "Copy"))
-    return body, limit, video_audio.probe(path)
+    return body, limit, video_audio.probe(path), bool(rotated)
 
 
 async def preview(request):
     if request.content_type != "application/json":
         raise web.HTTPUnsupportedMediaType()
     try:
-        body, limit, source_audio = await asyncio.to_thread(preview_request, await request.json())
+        body, limit, source_audio, rotated = await asyncio.to_thread(preview_request, await request.json())
     except (UploadSizeError, OutputSizeError, video_audio.AudioError) as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RuntimeError):
@@ -160,6 +165,8 @@ async def preview(request):
         async with aiohttp.ClientSession(headers={"X-API-Key": key, "accept": "application/json"},
                                          timeout=aiohttp.ClientTimeout(total=30), trust_env=True) as session:
             report, _ = await estimate_report(session, body, limit, source_audio=source_audio)
+            if rotated or body["output"]["audioTransfer"] == "None":
+                report += "\nQuote uses the original MP4 size. Run with estimate_only for the prepared upload size."
     except TopazHTTPError as exc:
         return web.json_response({"error": f"Topaz declined the estimate (HTTP {exc.status}). Check the key and settings."},
                                  status=502)

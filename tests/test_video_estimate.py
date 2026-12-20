@@ -89,6 +89,44 @@ def test_converted_mp4_size_checked_before_quote(setup, monkeypatch, tmp_path, e
     assert not list(tmp_path.iterdir())
 
 
+def test_invalid_custom_size_stops_before_conversion_or_quote(setup, monkeypatch):
+    monkeypatch.setattr(Clip, "save_to", lambda *a, **k: pytest.fail("unexpected conversion"))
+    with pytest.raises(ValueError, match="multiple of 4"):
+        run(setup, output_width=1921)
+    video._json.assert_not_awaited()
+
+
+def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_path):
+    (tmp_path / "clip.mp4").write_bytes(b"0000ftypvideo bytes")
+    settings = dict(setup, output_width=1920, max_credits=5)
+    body, limit = video_preview.preview_request(dict(settings, file="clip.mp4"))
+    assert limit == 5 and body["output"]["resolution"] == dict(width=1920, height=1080)
+    created = {"requestId": RID, "estimates": {"cost": [3, 5]}}
+    video._json.side_effect = [
+        created, {"available_credits": 10}, created, {"urls": ["https://storage/upload"]}, {},
+        {"status": "complete", "download": {"url": "https://storage/download"}},
+    ]
+    _, estimate, _ = run(settings, estimate_only=True)
+    assert "1920×1080" in estimate
+    video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(b"result")
+    _, report, _ = run(settings)
+    assert "WARNING Requested 1920×1080, received 2560×1440" in report
+    assert [call.kwargs["json"]["output"] for call in video._json.await_args_list if call.args[1] == "POST"] == [
+        body["output"], body["output"]]
+
+
+def test_changed_aspect_ratio_warns_and_uses_new_quote_for_limit(setup):
+    quote = {"requestId": RID, "estimates": {"cost": [2, 4]}}
+    video._json.side_effect = [quote, {"available_credits": 10}, quote]
+    settings = dict(setup, output_width=1920, output_height=1920, max_credits=3)
+    _, report, _ = run(settings, estimate_only=True)
+    assert "1920×1920" in report and "aspect ratio" in report
+    with pytest.raises(ValueError, match="max_credits"):
+        run(settings)
+    assert [call.args[1] for call in video._json.await_args_list] == ["POST", "GET", "POST"]
+    video.video_upload._put.assert_not_awaited()
+
+
 def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, tmp_path):
     setup["interpolation"] = dict(interpolation="Apollo", fps=48, slowmo=2, remove_duplicates=False)
     video._json.side_effect = [{"requestId": "quote", "estimates": {"cost": [5, 8]}}, {"available_credits": 7}]
@@ -195,6 +233,9 @@ def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_
                 patch.setattr(video.video_upload, "SIZE_LIMIT", len(b"0000ftypvideo bytes"))
                 response = await client.post(url, json=dict(settings, file="clip.mp4"))
                 assert response.status == 400 and "under 100 GB" in (await response.json())["error"]
+            video._json.assert_not_awaited()
+            response = await client.post(url, json=dict(settings, file="clip.mp4", output_height=1079))
+            assert response.status == 400 and "multiple of 4" in (await response.json())["error"]
             video._json.assert_not_awaited()
             video._json.side_effect = [{"requestId": "unpaid", "estimates": {"cost": [0, 0]}},
                                        {"available_credits": 0}]

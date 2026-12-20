@@ -1,0 +1,36 @@
+"""Optional pixel targets shared by image and video upscaling."""
+from comfy_api.latest import io
+
+
+class OutputSizeError(ValueError):
+    """A size warning safe to show in the local preview and quote panel."""
+
+
+def size_inputs(max_side, *, video=False):
+    preset = "resolution" if video else "scale"
+    note = " Use multiples of 4 with an upscale model." if video else ""
+    return [
+        io.Int.Input(f"output_{side}", display_name=f"output_{side} (0 = auto)", optional=True,
+                     default=0, min=0, max=max_side, step=4 if video else 1,
+                     tooltip=f"Target {side} in pixels. Set one side to keep proportions, both to request an exact "
+                             f"size, or leave both at 0 to use {preset}.{note}")
+        for side in ("width", "height")
+    ]
+
+
+def custom_size(src_w, src_h, output_width, output_height, *, step=1):
+    for name, n in (("output_width", output_width), ("output_height", output_height)):
+        if type(n) is not int or n < 0:
+            raise OutputSizeError(f"{name} must be a whole number of pixels or 0 for automatic sizing.")
+        if n % step:
+            raise OutputSizeError(f"Video {name} must be a multiple of {step}. Try {n + step - n % step} or 0 for auto.")
+    if not output_width and not output_height:
+        return None
+
+    # Round only the inferred side, with ties up. Keep explicit targets exact.
+    def inferred(numerator, denominator):
+        unit = denominator * step
+        return max(1, (numerator + unit // 2) // unit) * step
+
+    return (output_width or inferred(output_height * src_w, src_h),
+            output_height or inferred(output_width * src_h, src_w))

@@ -2,6 +2,48 @@
 
 What changed in each Topaz API release, newest first. Each release's [GitHub release page](https://github.com/bardisty/comfyui-topaz-api/releases) shows the same notes, with the list of merged pull requests under them.
 
+## 0.3.0: Video credit estimates, test clips and job recovery
+
+### Before you update
+
+- **Image Upscale** and **Video Upscale** keep your saved settings and connections. Existing workflows have `estimate_only` off, so running them can still spend Topaz credits.
+- **Duplicate job protection** reuses matching jobs by default. Keep images in the same batch order when retrying. Choose an unused `render_version` only when you want a new paid render with the same settings.
+- **Job history** starts with new submissions. Reuse after a restart requires a matching entry under the same ComfyUI profile and API key. Save any older job IDs for **Retrieve Image** or **Retrieve Video**.
+- **Shared servers** expose the credit balance to ComfyUI users by default. Anyone with access and a video request ID can cancel that job. Review the [host settings](https://github.com/bardisty/comfyui-topaz-api/blob/v0.3.0/README.md#check-your-key-and-balance) before updating.
+
+### New
+
+#### Check costs before you render
+
+- **Check API key & balance** verifies your key and shows available and reserved credits without running a workflow.
+- **Image Upscale** estimates the whole batch locally with `estimate_only` on. Try the [batch estimate example](https://github.com/bardisty/comfyui-topaz-api/blob/v0.3.0/example_workflows/image-estimate.json) without a key.
+- **Video Upscale** can request a quote without uploading the video. Click **Estimate credits** for an MP4 connected directly from **Load Video**, or run with `estimate_only` on for other inputs.
+- **Video Upscale** checks the upper estimate against `max_credits` before accepting each new job. Set a positive limit to block missing or over-budget quotes. Topaz can revise the estimate after upload.
+- **Credit usage** in the Help menu separates reported costs from estimates. Filter completed jobs by date, media type or model and export totals as CSV.
+
+#### Choose settings and test a clip
+
+- **Help me choose a model** suggests models and presets by task. Save your own settings in **My Presets** or share them as JSON.
+- **Image Upscale** adds ten models, including `High Fidelity 3`, `Recover 3` and `Redefine`.
+- **Image Upscale** preserves transparency when you connect both `IMAGE` and `MASK` from **Load Image**. Keep the mask for recovery.
+- **Image Upscale** and **Video Upscale** accept `output_width` and `output_height`. Set one dimension to keep the original proportions or both to request an exact size.
+- **Video info** shows source and expected dimensions, frame rate, duration and audio on the node.
+- **Video Upscale** lets you try a short section before rendering the full video. Set `render_range` to **Test clip** and choose the start and duration in seconds. Rendering the clip costs credits.
+- **Video Upscale** can copy or convert audio. Choose **Remove** to strip the soundtrack locally before upload.
+- **Video Upscale** handles large files with multipart uploads. You can follow upload progress, and the node retries only the affected part after a temporary failure.
+
+#### Recover jobs and use their results
+
+- **Job history** in the Help menu keeps up to 500 jobs for 30 days per profile and key. Search for a job, refresh its status or open a separate retrieval workflow. Download results promptly because files can expire sooner.
+- **Retrieve Image** and **Retrieve Video** wait for existing jobs or download finished results without starting another render. For transparent images, reconnect the original mask.
+- **Review cancellation** shows the estimated charge and refund before you cancel a video at Topaz. ComfyUI's **Stop** only stops the local upload or wait.
+- **Extract Metadata** reads the new `metadata` output on all four upscale and retrieval nodes. Use a job ID, credit estimate or delivered size in another node without parsing the report.
+
+### Fixed
+
+- **Video Upscale** respects upstream trims and crops on MP4 inputs and uses playback dimensions for rotated footage.
+- **Image Upscale** stops waiting when Topaz reports an expired or deleted image. Retrying the batch reuses available matches. New submissions can cost credits.
+
 ## 0.2.0: Image upscaling with live credit estimates
 
 ### Before you update

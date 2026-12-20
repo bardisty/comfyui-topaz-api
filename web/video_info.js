@@ -15,7 +15,8 @@ export function loadedFile(node) {
 }
 
 const fields = new Set(["model", "model.prompt", "resolution", "output_width", "output_height", "encoder", "interpolation",
-  "interpolation.fps", "interpolation.slowmo", "audio"]);
+  "interpolation.fps", "interpolation.slowmo", "audio", "render_range", "render_range.start_seconds",
+  "render_range.duration_seconds"]);
 
 export function infoData(node, file = loadedFile(node)) {
   if (!file) return null;
@@ -24,6 +25,7 @@ export function infoData(node, file = loadedFile(node)) {
   for (const { name, value } of node.widgets ?? []) {
     if (!fields.has(name)) continue;
     if (name === "model.prompt") settings.prompted = typeof value === "string" && !!value.trim();
+    else if (name.startsWith("render_range")) (settings.render_range ??= {})[name.replace("render_range.", "")] = value;
     else settings[name.replace("interpolation.", "")] = value;
   }
   return { file, settings };
@@ -138,7 +140,9 @@ export class VideoInfo {
       const format = data.file.split(".").pop().toUpperCase();
       const details = [format, fileSize(source.size), source.codec?.toUpperCase()].filter(Boolean).join("   ");
       const notices = [];
-      if (format === "MP4" && source.size >= 100e9) notices.push("Topaz requires an MP4 under 100 GB.");
+      if (format === "MP4" && source.size >= 100e9 && settings?.render_range?.render_range !== "Test clip") {
+        notices.push("Topaz requires an MP4 under 100 GB.");
+      }
       if (warning) notices.push(warning);
       else if (!data.settings) notices.push("A connected setting determines the output at run time.");
       this.display(source, output, details, notices.join(" "));

@@ -5,6 +5,7 @@ const NODE = "TopazAPIVideoUpscale";
 const vueNodes = () => app.extensionManager?.setting?.get?.("Comfy.VueNodes.Enabled");
 const panelHeight = 268;
 const height = () => panelHeight + (vueNodes() ? 0 : 12);
+const testClip = node => node.widgets?.find(w => w.name === "render_range")?.value === "Test clip";
 
 // Never evaluate a workflow to get a quote. Only the native loader and unlinked
 // settings describe the actual input without executing upstream nodes.
@@ -13,8 +14,11 @@ export function previewData(node, file = loadedFile(node)) {
   const data = { file, model: {}, interpolation: {} };
   const fields = ["resolution", "output_width", "output_height", "encoder", "compression", "max_credits", "audio"];
   const relevant = name => fields.includes(name) || /^(model|interpolation)(\.|$)/.test(name);
-  if (node.inputs.some((input, j) => relevant(input.name) && linked(node, j))) return null;
+  if (node.inputs.some((input, j) => (relevant(input.name) || input.name?.startsWith("render_range")) && linked(node, j))) {
+    return null;
+  }
   for (const { name, value } of node.widgets ?? []) {
+    if ((name === "render_range" && value !== "Full video") || name?.startsWith("render_range.")) return null;
     if (!relevant(name)) continue;
     const [group, key] = name.split(".");
     if (fields.includes(group)) data[group] = value;
@@ -69,7 +73,9 @@ class VideoEstimate extends HTMLElement {
     if (this.timer) this.info.refresh(file);
     const data = previewData(this.node, file);
     const body = data && JSON.stringify(data);
-    if (body === this.body && file === this.file) return;
+    const clip = testClip(this.node);
+    if (body === this.body && file === this.file && clip === this.clip) return;
+    this.clip = clip;
     this.body = body;
     this.file = file;
     this.pending = null;
@@ -79,6 +85,8 @@ class VideoEstimate extends HTMLElement {
     this.message.style.color = "";
     if (body) {
       this.message.textContent = "Click to send metadata, settings and any prompt to Topaz. No video upload or credit reservation.";
+    } else if (clip) {
+      this.message.textContent = "Run with estimate_only on for a clip quote.\nTest renders cost credits.";
     } else if (file && !file.toLowerCase().endsWith(".mp4")) {
       this.message.textContent = "ComfyUI converts this file to MP4. Run with estimate_only on to check upload size and credits.";
     } else if (file) {

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from io import BytesIO
 from types import SimpleNamespace
@@ -94,6 +95,55 @@ def test_opaque_load_image_placeholder_preserves_rgb_and_existing_submission():
     assert output.shape[-1] == 3 and "Reused 1" in report
     np.testing.assert_array_equal(output, again)
     image._submit.assert_awaited_once()
+
+
+@pytest.mark.parametrize("width,height,mask_shape", [
+    (16, 9, (64, 64)), (9, 16, (1, 64, 64)), (16, 9, (3, 64, 64)),
+])
+def test_recovery_ignores_load_image_placeholder_for_opaque_batches(width, height, mask_shape):
+    pixels = np.arange(height * width * 3, dtype=np.uint8).reshape(height, width, 3)
+    image._download.return_value = pixels
+    output, report, raw = retrieve("one,two,one", tensor(np.zeros(mask_shape)))
+    assert output.shape == (3, height, width, 3)
+    for frame in output:
+        np.testing.assert_allclose(frame, pixels / 255)
+    assert "RGBA" not in report and json.loads(raw)["output"]["channels"] == 3
+    assert image._download.await_count == 2
+    image._submit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("crop", [False, True])
+def test_recovery_placeholder_keeps_downloaded_transparency(crop):
+    pixels = np.full((2, 4, 4), 123, np.uint8)
+    pixels[..., 3] = [0, 64, 128, 255]
+    image._download.return_value = pixels
+    output, report, raw = retrieve("one", tensor(np.zeros((1, 64, 64))), crop_to_fill=crop)
+    np.testing.assert_allclose(output[0], pixels / 255)
+    assert "Kept transparency" in report and json.loads(raw)["output"]["channels"] == 4
+    image._submit.assert_not_awaited()
+
+
+def test_recovery_keeps_every_mask_when_a_64px_batch_has_transparency():
+    masks = tensor(np.zeros((2, 64, 64)))
+    masks[1, :, 32:] = 1
+    output, report, _ = retrieve("one,one", masks)
+    assert "Applied the connected mask" in report
+    np.testing.assert_array_equal(output[0, ..., 3], [[0, 1, 1, 0]] * 2)
+    assert output[1, 0, 1, 3] > output[1, 0, 2, 3]
+    image._download.assert_awaited_once()
+
+
+def test_recovery_applies_solid_black_masks_at_other_sizes():
+    output, _, _ = retrieve("one", tensor(np.zeros((128, 128))))
+    np.testing.assert_array_equal(output[0, ..., 3], [[0, 1, 1, 0]] * 2)
+
+
+def test_matching_64px_source_keeps_opaque_mask_and_fully_transparent_rgba():
+    rgb = tensor(np.ones((1, 64, 64, 3)))
+    mask = tensor(np.zeros((1, 64, 64)))
+    np.testing.assert_array_equal(transparency.source_alpha(mask, 1, rgb), 255)
+    rgba = tensor(np.zeros((1, 64, 64, 4)))
+    np.testing.assert_array_equal(transparency.source_alpha(None, 1, rgba), 0)
 
 
 def test_connected_mask_takes_precedence_over_downloaded_alpha():

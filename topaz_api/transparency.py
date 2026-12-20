@@ -18,11 +18,13 @@ def source_alpha(mask, batch, image=None):
         values = values[None]
     if values.ndim != 3 or min(values.shape) < 1 or len(values) not in (1, batch):
         raise ValueError(f"Connect one mask or a batch of {batch} masks in image order (B, H, W).")
-    if image is not None and values.shape[1:] != image.shape[1:3]:
-        # Load Image supplies a blank 64x64 mask for files without an alpha channel.
+    if image is None or values.shape[1:] != image.shape[1:3]:
+        # Load Image supplies a blank 64x64 mask for files without alpha.
+        # Retrieval has no source dimensions to distinguish it from a real mask.
         if values.shape[1:] == (64, 64) and not values.any():
             return None
-        raise ValueError("The mask must match the source image dimensions. Connect MASK from the same Load Image.")
+        if image is not None:
+            raise ValueError("The mask must match the source image dimensions. Connect MASK from the same Load Image.")
     if not np.isfinite(values).all():
         raise ValueError("The image alpha or mask contains invalid values.")
     # Round once to PNG precision, including after inverting Load Image's mask.

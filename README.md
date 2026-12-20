@@ -508,7 +508,9 @@ Use **Topaz API: Retrieve Image (own key)** with the original Topaz account to w
 2. If the job is missing from history, load the [Retrieve Image workflow](example_workflows/retrieve-image.json) and paste the Topaz process ID from the original report or ComfyUI log into `process_id`. For a batch, paste one ID per line or separate them with commas. This also works with history disabled.
 3. Run the separate workflow to preview the results. Connect **Save Image** to keep a copy or use the `image` output in another workflow. The report lists the IDs and original credits when available.
 
-**To restore transparency**, connect the original **Load Image** `MASK` to `mask` on **Retrieve Image**. For RGBA sources, get the mask from **Split Image with Alpha**. Match the original `crop_to_fill` setting in the advanced controls. You can change the mask here without paying for another upscale. With no mask connected, Retrieve Image keeps any transparency already in the downloaded PNG.
+**To restore transparency**, connect the original **Load Image** `MASK` to `mask` on **Retrieve Image**. For RGBA sources, get the mask from **Split Image with Alpha**. Match the original `crop_to_fill` setting in the advanced controls. You can change the mask here without paying for another upscale.
+
+With no mask connected, **Retrieve Image** keeps any transparency in the downloaded PNG. It also ignores the blank 64 × 64 mask that **Load Image** supplies for files without alpha. If you intentionally need a solid black 64 × 64 mask, resize it to 128 × 128 before connecting it.
 
 <img src="docs/images/image-recovery.png" width="760" alt="Sample history with two images selected for recovery. The first selected image is complete and the second is still processing.">
 

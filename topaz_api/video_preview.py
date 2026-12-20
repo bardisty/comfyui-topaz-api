@@ -86,7 +86,7 @@ def _expected(source, settings):
     duration, frames = source["duration"], source["frames"]
     clip = video_clips.selection(settings)
     if clip:
-        frames = clip.frames(duration, source["fps"])
+        clip, frames = clip.aligned(duration, source["fps"])
         duration = clip.duration
     if frames:
         check_frames(first, frames, settings.get("prompted") is True)
@@ -137,7 +137,7 @@ def preview_request(data):
             raise ValueError("Expected MP4 media.")
     limit = data["max_credits"]
     check_limit(limit)
-    meta, filters = video_info(InputImpl.VideoFromFile(str(path)), data["model"], data["interpolation"])
+    meta, filters, _ = video_info(InputImpl.VideoFromFile(str(path)), data["model"], data["interpolation"])
     rotated = video_clips.rotated_size(path)
     if rotated:
         meta = (*rotated, *meta[2:])

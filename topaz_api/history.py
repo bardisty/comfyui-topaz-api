@@ -62,12 +62,19 @@ def install_profiles(server):
 
     def stamp(data):
         # Do not accept an owner supplied by the client. Never modify the workflow or node inputs.
+        if not isinstance(data, dict):
+            return data
         extra = data.get("extra_data")
         if isinstance(extra, dict):
             extra.pop("topaz_profile", None)
-        if any(isinstance(node, dict) and str(node.get("class_type", "")).startswith("TopazAPI")
-               for node in data.get("prompt", {}).values()):
-            data.setdefault("extra_data", {})["topaz_profile"] = _profile.get()
+        prompt = data.get("prompt")
+        if isinstance(prompt, dict) and any(
+                isinstance(node, dict) and str(node.get("class_type", "")).startswith("TopazAPI")
+                for node in prompt.values()):
+            if extra is None:
+                extra = data["extra_data"] = {}
+            if isinstance(extra, dict):
+                extra["topaz_profile"] = _profile.get()
         return data
 
     server.app.middlewares.append(profile)

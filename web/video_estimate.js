@@ -87,7 +87,7 @@ class VideoEstimate extends HTMLElement {
     } else if (file) {
       this.message.textContent = "Run with estimate_only on to get a quote using connected settings.";
     } else {
-      this.message.textContent = "Connect an MP4 from Load Video, or turn on estimate_only and run the workflow.";
+      this.message.textContent = "Use Load Video with an MP4 directly in the input folder, or run with estimate_only on.";
     }
   }
 

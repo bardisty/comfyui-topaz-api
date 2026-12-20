@@ -36,6 +36,8 @@ Please don't paste API keys into bug reports or exported workflows.
 
 **My Presets** uses ComfyUI's user data storage on the host. Each profile has separate `topaz-api/image-presets.json` and `topaz-api/video-presets.json` files. Presets belong to the profile and remain available when the Topaz key changes. Anyone with access to that profile can read, edit and export them.
 
+When you save, the guide sends the original and edited preset lists to the ComfyUI host. The host checks that the original list is still current before replacing the file. This protects edits made through **My Presets** on the same ComfyUI server. Direct file edits and other server processes do not share that lock.
+
 Presets contain names, models and model controls, including seeds. Prompt text requires opting in when saving, importing or exporting. Check names and prompts before sharing. Applying a preset copies its values to ordinary node inputs, which can be saved in a workflow. Managing presets never contacts Topaz.
 
 The guide accepts one preset per JSON file, up to 64 KB. It checks the media type, format version, model, control names, types and ranges against the installed pack. Importing a preset cannot change spending limits or queue a job.

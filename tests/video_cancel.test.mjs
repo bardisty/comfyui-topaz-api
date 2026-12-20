@@ -58,6 +58,22 @@ test("a confirmed cancellation is reflected on the specific live report", async 
   assert.equal(button.textContent, "Cancellation requested");
 });
 
+test("terminal review results refresh history and only label canceled jobs as canceled", async () => {
+  for (const status of ["complete", "failed", "canceled"]) {
+    const changes = [];
+    api.fetchApi = async () => reply({ status });
+    await reviewCancellation(id, false, state => changes.push(state));
+    assert.deepEqual(changes, [status]);
+    assert.ok(field(".confirm").hidden);
+    dialog.close();
+    const button = reviewButton(id);
+    await button.onclick();
+    assert.equal(button.textContent, "Video " + status);
+    assert.ok(button.disabled);
+    dialog.close();
+  }
+});
+
 test("Retrieve Video requires a literal ID and a separate confirmation for each revised estimate", async () => {
   const calls = [];
   const revised = { ...quote, creditsToCommit: 4, creditsToRefund: 6, confirmation: "second", changed: true };

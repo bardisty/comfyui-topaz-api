@@ -27,8 +27,16 @@ async def credit_balance(session):
 
 async def check_account(request):
     # Accept no browser credentials, URLs or workflow data.
-    if request.content_type != "application/json" or request.can_read_body:
+    if request.content_type != "application/json" or request.content_length:
         raise web.HTTPBadRequest()
+    # Chunked requests have no length. Wait for EOF or the first byte rather
+    # than depending on whether the terminating chunk has already arrived.
+    if request.content_length is None:
+        try:
+            if await asyncio.wait_for(request.content.read(1), timeout=5):
+                raise web.HTTPBadRequest()
+        except asyncio.TimeoutError:
+            raise web.HTTPRequestTimeout() from None
 
     def result(status, source=None, **credits):
         return web.json_response({"status": status, "source": source, **credits},

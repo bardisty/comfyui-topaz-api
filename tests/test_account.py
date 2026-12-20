@@ -75,6 +75,23 @@ def test_checks_only_on_demand_using_the_same_key_as_jobs(host, monkeypatch, cap
     assert "secret" not in caplog.text and "private" not in caplog.text
 
 
+def test_empty_chunked_account_check_does_not_depend_on_eof_timing(monkeypatch):
+    async def chunks(delay, payload):
+        await asyncio.sleep(delay)
+        if payload:
+            yield payload
+
+    async def run():
+        async with comfy(monkeypatch) as browser:
+            for delay in (0, .05):
+                result = await browser.post(ROUTE, headers=HEADERS, data=chunks(delay, b""))
+                assert result.status == 200 and (await result.json())["status"] == "missing"
+                result = await browser.post(ROUTE, headers=HEADERS, data=chunks(delay, b"x"))
+                assert result.status == 400
+
+    asyncio.run(run())
+
+
 def test_refuses_browser_supplied_credentials_and_form_posts(monkeypatch):
     async def run():
         async with comfy(monkeypatch) as browser:

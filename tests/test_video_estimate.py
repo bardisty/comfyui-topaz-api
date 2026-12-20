@@ -3,6 +3,7 @@ import io
 import json
 import sys
 from dataclasses import dataclass
+from fractions import Fraction
 from functools import lru_cache
 from itertools import count
 from pathlib import Path
@@ -335,26 +336,41 @@ def test_video_stop_while_checking_file_prevents_quote_and_upload(render, monkey
     video.video_upload._put.assert_not_awaited()
 
 
-@pytest.fixture
-def sound_clip(tmp_path):
+def write_sound_clip(path, fps, frames):
     # A real MP4 with two AAC tracks. No system FFmpeg executable needed.
-    path = tmp_path / "source.mp4"
+    samples_per_frame = 48000 // fps
     with av.open(str(path), "w") as container:
-        picture = container.add_stream("mpeg4", rate=24)
+        picture = container.add_stream("mpeg4", rate=fps)
         picture.codec_context.width, picture.codec_context.height = 64, 48
         sounds = [container.add_stream("aac", rate=48000) for _ in range(2)]
         for sound in sounds:
             sound.codec_context.layout = "mono"
-        for i in range(6):
-            frame = av.VideoFrame.from_ndarray(np.full((48, 64, 3), i * 32, dtype=np.uint8), format="rgb24")
+        for i in range(frames):
+            frame = av.VideoFrame.from_ndarray(np.full((48, 64, 3), i * 32 % 256, dtype=np.uint8), format="rgb24")
+            frame.pts, frame.time_base = i, Fraction(1, fps)
             container.mux(picture.encode(frame))
             for sound in sounds:
-                samples = av.AudioFrame.from_ndarray(np.full((1, 2000), 0.1, dtype=np.float32), format="fltp", layout="mono")
+                wave = np.full((1, samples_per_frame), 0.1, dtype=np.float32)
+                samples = av.AudioFrame.from_ndarray(wave, format="fltp", layout="mono")
                 samples.sample_rate = 48000
+                samples.pts, samples.time_base = i * samples_per_frame, Fraction(1, 48000)
                 container.mux(sound.encode(samples))
         for stream in [picture, *sounds]:
             container.mux(stream.encode())
     return path
+
+
+@pytest.fixture
+def sound_clip(tmp_path):
+    return write_sound_clip(tmp_path / "source.mp4", 24, 6)
+
+
+@pytest.mark.parametrize("fps", [60, 120])
+def test_short_high_frame_rate_clip_keeps_timestamped_audio_within_duration(tmp_path, fps):
+    clip, frames = video_clips.Clip(.33, .2).aligned(2, fps)
+    path = write_sound_clip(tmp_path / "clip.mp4", fps, frames)
+    assert video_clips.inspect(path, clip, fps) == (64, 48, fps, frames)
+    assert video_audio.probe(path) == ("AAC", "AAC")
 
 
 def test_delivered_timing_and_audio_are_read_from_the_saved_video(sound_clip):
@@ -412,6 +428,49 @@ def test_generated_clip_slices_frames_and_sound_before_encoding(setup, monkeypat
     np.testing.assert_array_equal(trimmed.parts.audio["waveform"], audio["waveform"][..., 4800:14400])
     assert trimmed.options == dict(bit_depth=10, color_space="sRGB", chroma_subsampling="4:2:0")
     assert source.parts.images.size == 30 and audio["waveform"].size == 48000
+
+
+@pytest.mark.parametrize("rate,offset,start,duration,first,end", [
+    (24, 0, 0, .1, 0, 2), (24, .1, .1, .2, 5, 9), (60, 0, .33, .2, 20, 31),
+    (30000 / 1001, 0, .33, .2, 10, 15), (120, 0, .1, .2, 12, 36),
+])
+def test_clip_uses_whole_frames_within_the_selected_range(rate, offset, start, duration, first, end):
+    clip, count = video_clips.Clip(start, duration).aligned(2, rate, offset)
+    assert count == end - first
+    assert clip.start >= start - 1e-8 and clip.start + clip.duration <= start + duration + 1e-8
+    assert offset + clip.start == pytest.approx(first / rate)
+    assert offset + clip.start + clip.duration == pytest.approx(end / rate)
+
+
+def test_fractional_clip_does_not_lose_a_timestamp_tick_after_upstream_trim():
+    clip, count = video_clips.Clip(.2, .5).aligned(2, 30000 / 1001, offset=.1)
+    stop = .1 + clip.start + clip.duration
+    assert count == 14 and int(stop / Fraction(1, 30000)) == 23023
+
+
+def test_short_test_clip_prices_and_reports_the_encoded_timing(render, monkeypatch):
+    class File(Clip):
+        def __init__(self, path, start_time=0, duration=0, crop=None):
+            super().__init__(path)
+            self.start, self.duration = start_time, duration
+
+        def save_to(self, path, **kwargs):
+            assert self.start == 0 and self.duration == pytest.approx(2 / 24)
+            Path(path).write_bytes(video_bytes(64, 48, 2))
+
+    monkeypatch.setattr(video.InputImpl, "VideoFromFile", File)
+    settings = dict(render, video=File("source.mp4"),
+                    render_range=dict(render_range="Test clip", start_seconds=0, duration_seconds=.1))
+    for estimate in (True, False):
+        _, report, raw, _ = run(settings, estimate_only=estimate)
+        assert "Test clip: 0 s to 0.1 s" in report and "Prepared clip: 0.0833333 s at 24 fps" in report
+        doc = json.loads(raw)
+        assert doc["settings"]["test_clip"]["duration_seconds"] == .1
+        assert doc["input"]["duration_seconds"] == pytest.approx(2 / 24)
+        assert doc["input"]["fps"] == 24
+    quotes = [call.kwargs["json"]["source"] for call in video._json.await_args_list if call.args[1] == "POST"]
+    assert len(quotes) == 2 and quotes[0] == quotes[1]
+    assert quotes[0]["frameCount"] == 2 and quotes[0]["frameRate"] == 24
 
 
 @pytest.mark.parametrize("audio", ["Copy", "Remove"])

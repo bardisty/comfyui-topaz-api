@@ -148,6 +148,25 @@ def test_profiles_follow_queued_prompt_and_never_fall_back_to_a_different_user(m
     asyncio.run(run())
 
 
+def test_profile_stamp_handles_malformed_prompt_metadata(monkeypatch):
+    async def run():
+        async with app(monkeypatch, profiles=True) as (browser, calls):
+            server = sys.modules["server"].PromptServer.instance
+            stamp = server.stamp
+            for invalid in (None, [], 1, "bad"):
+                assert stamp(invalid) is invalid
+                assert stamp({"prompt": invalid, "extra_data": {"topaz_profile": "spoof"}})["extra_data"] == {}
+            prompt = {"1": {"class_type": "TopazAPIImageUpscale"}}
+            assert stamp({"prompt": prompt, "extra_data": []})["extra_data"] == []
+            response = await browser.post("/api/prompt", json={"prompt": prompt, "extra_data": None},
+                                          headers={"comfy-user": "alice"})
+            assert response.status == 200
+            running, _ = server.prompt_queue.get_current_queue_volatile()
+            assert running[0][3] == {"topaz_profile": "alice"}
+
+    asyncio.run(run())
+
+
 def test_late_updates_cannot_undo_cancellation_completion_or_clear(monkeypatch):
     async def run():
         async with app(monkeypatch) as (browser, calls):

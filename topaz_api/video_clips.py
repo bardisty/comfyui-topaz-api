@@ -25,15 +25,25 @@ class Clip:
     start: float
     duration: float
 
-    def frames(self, seconds, fps):
+    def aligned(self, seconds, fps, offset=0):
+        """Keep whole frame intervals within the range, relative to an upstream trim."""
         if not seconds or not fps or min(seconds, fps) <= 0 or not math.isfinite(seconds) or not math.isfinite(fps):
             raise ValueError("Cannot determine the test clip timing. Check the input video.")
         if self.start + self.duration > seconds + 1e-6:
             raise ValueError(f"Test clip ends at {self.start + self.duration:g} s. "
                              f"Choose a range within the {seconds:g} s input.")
-        if self.duration * fps < 1:
-            raise ValueError("Choose a test clip at least one frame long.")
-        return round(self.duration * fps)
+        # A partial final frame changes the encoded average rate on short cuts.
+        # Round inward so neither video nor audio extends past the chosen range.
+        start = offset + self.start
+        first = math.ceil(start * fps - 1e-8)
+        end = math.floor((start + self.duration) * fps + 1e-8)
+        if end <= first:
+            raise ValueError("Choose a test clip containing at least one whole frame.")
+        # ComfyUI truncates seconds to whole time-base ticks. Bias a rounded
+        # end one float upward so e.g. frame 23 at 30000/1001 lands on tick
+        # 23023 instead of 23022. Stay within the selected end.
+        stop = min(start + self.duration, math.nextafter(end / fps, math.inf))
+        return Clip(first / fps - offset, stop - first / fps), end - first
 
 
 def selection(inputs):

@@ -145,6 +145,17 @@ def test_clip_projection_uses_sample_for_astra_limits_and_slow_motion():
         video_preview._expected(dict(source, fps=None), settings)
 
 
+def test_short_clip_preview_counts_whole_frames_and_rejects_empty_windows():
+    source = video_preview._metadata(stream(), None)
+    selection = dict(render_range="Test clip", start_seconds=0, duration_seconds=.1)
+    result = video_preview._expected(source, dict(SETTINGS, render_range=selection))
+    assert result["frames"] == 2 and result["fps"] == 24
+    assert result["duration"] == pytest.approx(2 / 24)
+    selection["start_seconds"] = .05
+    with pytest.raises(ValueError, match="whole frame"):
+        video_preview._expected(dict(source, fps=10), dict(SETTINGS, render_range=selection))
+
+
 def test_oversized_video_does_not_recommend_an_encoder_that_cannot_handle_it():
     source = video_preview._metadata(stream(width=4500, height=3000), None)
     with pytest.raises(ValueError, match="Reduce the output size"):

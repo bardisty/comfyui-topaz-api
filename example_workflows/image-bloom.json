@@ -30,7 +30,7 @@
       "id": 2,
       "type": "TopazAPIImageUpscale",
       "pos": [440, 170],
-      "size": [430, 318],
+      "size": [430, 350],
       "flags": {},
       "order": 1,
       "mode": 0,
@@ -46,14 +46,19 @@
         "Node name for S&R": "TopazAPIImageUpscale",
         "cnr_id": "topaz-api"
       },
-      "widgets_values": ["Bloom 2", 3, "Fine ink lines and soft watercolor washes on textured paper", 2, 2, 3],
+      "widgets_values": ["Bloom 2", 3, "Fine ink lines and soft watercolor washes on textured paper", 2, 2, 3, 0, 0, false, 0, true],
       "widgets_values_named": {
         "model": "Bloom 2",
         "model.creativity": 3,
         "model.prompt": "Fine ink lines and soft watercolor washes on textured paper",
         "model.seed": 2,
         "scale": 2,
-        "max_credits": 3
+        "max_credits": 3,
+        "output_width": 0,
+        "output_height": 0,
+        "crop_to_fill": false,
+        "render_version": 0,
+        "estimate_only": true
       }
     },
     {
@@ -88,7 +93,7 @@
       "outputs": [],
       "title": "Check Topaz credits before you run",
       "properties": {},
-      "widgets_values": ["Choose one image and check the estimate before running. This example sets max_credits to 3. Topaz bills each new image. The estimate is calculated locally. Change the prompt to fit your artwork."],
+      "widgets_values": ["Choose an image and edit the prompt. Check that estimate_only is on before running. Update the pack first if it's missing. Turn it off for a paid upscale."],
       "color": "#432",
       "bgcolor": "#653"
     }

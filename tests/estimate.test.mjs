@@ -98,6 +98,26 @@ test("cycles and runtime dimensions do not produce a stale quote", () => {
   assert.equal(estimate(upscale, dimensions(source), pricing).title, "1 credit per 24 output MP");
 });
 
+test("estimate-only runs can resolve wired settings but cannot supply downstream image dimensions", () => {
+  const image = node("EmptyImage", { width: 1024, height: 1024, batch_size: 3 });
+  const upscale = node("TopazAPIImageUpscale", {
+    model: "Wonder 4", scale: 4, max_credits: 5, estimate_only: true,
+  }, { image });
+  const read = () => estimate(upscale, dimensions(image), pricing);
+  assert.equal(read().title, "Est. 9 credits (Over limit)");
+  assert.equal(dimensions(upscale), null);
+  upscale.widgets[3].value = false;
+  assert.deepEqual(dimensions(upscale), { w: 4096, h: 4096, batch: 3 });
+  upscale.inputs.push({ name: "scale", link: 4 });
+  assert.match(read().detail, /estimate_only/);
+  upscale.widgets[3].value = true;
+  assert.equal(read().title, "Run to estimate the full batch");
+  upscale.inputs.push({ name: "estimate_only", link: 5 });
+  assert.equal(read().title, "Estimate unavailable");
+  upscale.inputs.splice(1, 1);
+  assert.equal(dimensions(upscale), null);
+});
+
 test("Nodes 2.0 reads local image dimensions once per selection and ignores late results", (t) => {
   const images = [];
   window.comfyAPI.api = { api: { apiURL: (path) => "/api" + path } };

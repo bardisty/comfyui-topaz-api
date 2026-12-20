@@ -105,6 +105,9 @@ export function dimensions(node, seen = new Set()) {
       }
       return null;
     case NODE: {
+      // An estimate returns no image for a downstream upscale. A connected
+      // switch can also change the branch at execution time.
+      if (value(node, "estimate_only", false) !== false) return null;
       const source = from("image");
       const size = outputSize(node, source, pricing);
       return size ? { w: size.w, h: size.h, batch: source?.batch } : null;
@@ -137,7 +140,10 @@ export function estimate(node, source, config, model = value(node, "model")) {
   const rate = config.topaz_rates[model];
   const target = outputSize(node, source, config);
   if (!positive(rate) || target === undefined) {
-    return { title: "Estimate unavailable", detail: "Model or output size set at runtime", unavailable: true };
+    const active = value(node, "estimate_only") === true;
+    const title = active ? "Run to estimate the full batch" : "Estimate unavailable";
+    const detail = active ? "Model or size set at runtime" : "Model or size set at runtime. Try estimate_only.";
+    return { title, detail, unavailable: true };
   }
   if (!target) {
     return { title: "1 credit per " + rate + " output MP", detail: "Connect an image to estimate cost", needsSource: true };

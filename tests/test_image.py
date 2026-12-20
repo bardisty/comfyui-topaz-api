@@ -210,9 +210,9 @@ def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch, opti
     result, report, metadata, ui = asyncio.run(run())
     data = json.loads(metadata)
     assert data["media_type"] == "image" and data["operation"] == "upscale"
-    assert data["input"] == dict(width=6, height=4, channels=3)
+    assert data["input"] == dict(width=6, height=4, channels=3, batch_size=2)
     assert data["output"] == dict(width=size[0], height=size[1], channels=3)
-    assert data["credits"] == dict(estimated_min=2, estimated_max=2, reported=2)
+    assert data["credits"] == dict(estimated_min=2, estimated_max=2, estimated_per_image=1, reported=2)
     assert data["settings"]["sharpen"] == "0.1"
     assert [item["id"] for item in data["items"]] == ["0", "1"]
     assert not any(item["reused"] for item in data["items"])

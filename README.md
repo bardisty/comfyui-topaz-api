@@ -18,7 +18,7 @@ Upscale a photo up to 6×, restore a clip, or change its frame rate. Choose the 
 
 | | [Image Upscale](#topaz-api-image-upscale) | [Video Upscale](#topaz-api-video-upscale) |
 | --- | --- | --- |
-| Before you run | Local estimate and optional batch limit | [Estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
+| Before you run | Local estimate and optional batch limit | [Preview video settings](#video-info) locally, [estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
 | Output | RGB images. Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
 | If you stop | Requests cancellation while waiting for processing | Stops waiting. The job can keep running and incur charges. |
 | If you retry | Can [reuse recent jobs](#recovering-image-jobs) while ComfyUI stays open | Use [Retrieve Video](#recovering-video-jobs) with the original request ID, even after restarting ComfyUI. |
@@ -117,10 +117,22 @@ This screenshot uses sample job data. The report shows the delivered size, credi
 
 1. Choose a short MP4 under 500 MB in **Load Video**, or use **Create Video**. Connect `VIDEO` to **Topaz API: Video Upscale (own key)** under **Topaz API → Video**.
 2. Select **Proteus** in the model menu, or click [**Help me choose a model**](#models) → **Clean up everyday footage** → **Apply model**. Choose **2x source** and leave `parameters` on **Auto** and `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**.
-3. Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow. Check the estimate, expected size, frame rate, frame count and duration.
+3. Compare **Source** and **Expected** in [Video info](#video-info). Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
 **If the run stops, keep the request ID.** Video Upscale shows it on the node and logs it before accepting the job. [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
+
+### Video info
+
+Connect **Load Video** directly to **Video Upscale**. The panel compares resolution, frame rate, frame count and duration as you change settings. It also shows the source file size, codec and whether the file has audio. **No API key or credits are needed.** ComfyUI reads the file on its host without running the workflow or contacting Topaz.
+
+<img src="docs/images/video-info.png" width="418" alt="Video info shows a 320 × 180 source at 24 fps and an expected 640 × 360 output at 48 fps. Both last five seconds.">
+
+In this [upscale and interpolate example](example_workflows/video-upscale-interpolation.json), doubling the frame rate doubles the frame count and keeps the duration. Set `slowmo` to **2** to double the duration as well.
+
+- **≈** marks an estimated frame count. A dash means the value is unknown or depends on a connected setting. Check any warnings about the model, encoder, interpolation or upload size before running.
+- **Refresh** reads the file again and clears the quote. Use it after replacing a file with another of the same name.
+- **MP4, MOV, M4V, MKV, WebM and AVI** files in the top level of the ComfyUI input folder support local inspection. For other sources, including **Create Video**, run with `estimate_only` on. The report includes the input details and actual size of the MP4 prepared for upload.
 
 ### Video credit estimates
 

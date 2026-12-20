@@ -12,6 +12,7 @@ globalThis.HTMLElement = class {
 globalThis.document = { createElement: () => new HTMLElement() };
 globalThis.customElements = { get() {}, define(_, ctor) { Box = ctor; } };
 const { previewData } = await import("../web/video_estimate.js");
+const { infoData, VideoInfo } = await import("../web/video_info.js");
 
 function graph() {
   const source = { comfyClass: "LoadVideo", widgets: [{ name: "file", value: "clip.MP4" }] };
@@ -27,6 +28,114 @@ function graph() {
   };
   return { source, node };
 }
+
+const details = {
+  source: { width: 1280, height: 720, fps: 23.97602, frames: 120, duration: 5.005, size: 12e6, codec: "h264", audio: true },
+  output: { width: 2560, height: 1440, fps: 48, frames: 240, duration: 5.005 },
+};
+const reply = (value = details) => ({ ok: true, json: async () => value });
+
+test("automatic info uses only local metadata and output settings, even with a private prompt", async () => {
+  const { node } = graph();
+  node.widgets[0].value = "Astra 2 (creative)";
+  const prompt = { name: "model.prompt", value: "sensitive description" };
+  node.widgets.push(prompt);
+  const requests = [];
+  api.fetchApi = async (path, options) => {
+    requests.push([path, options.method, JSON.parse(options.body)]);
+    return reply();
+  };
+  const info = new VideoInfo(node);
+  await info.refresh();
+  assert.deepEqual(requests, [["/topaz-api/video/info", "POST", {
+    file: "clip.MP4", settings: { model: "Astra 2 (creative)", prompted: true, resolution: "4K (2160p)",
+      interpolation: "Apollo", fps: 48, slowmo: 1, encoder: "H265 10-bit" },
+  }]]);
+  assert.equal(info.rows[1][1].textContent, "23.976 fps");
+  assert.equal(info.rows[2][2].textContent, "≈ 240");
+  assert.equal(info.details.textContent, "MP4   12.00 MB   H264   Audio");
+  prompt.value = "another description";
+  node.widgets[1].value = 5;
+  await info.refresh();
+  assert.equal(requests.length, 1);
+  prompt.value = "  ";
+  await info.refresh();
+  assert.equal(requests[1][2].settings.prompted, false);
+  node.widgets.find(w => w.name === "interpolation.slowmo").value = 3;
+  await info.refresh();
+  assert.equal(requests[2][2].settings.slowmo, 3);
+});
+
+test("source only for linked output controls, no inspection of generated video or unready loaders", () => {
+  const { node, source } = graph();
+  node.inputs.push({ name: "interpolation.fps", link: 0 });
+  assert.deepEqual(infoData(node), { file: "clip.MP4" });
+  assert.equal(previewData(node), null);
+  for (const value of ["clip.mov", "clip.mkv", "clip.webm", "clip.avi", "clip.m4v"]) {
+    source.widgets[0].value = value;
+    assert.deepEqual(infoData(node), { file: value });
+    assert.equal(previewData(node), null);
+  }
+  for (const changes of [{ mode: 2 }, { isUploading: true }, { comfyClass: "CreateVideo" },
+                         { inputs: [{ name: "file", link: 2 }] }, { widgets: [{ name: "file", value: "movie.txt" }] }]) {
+    node.getInputNode = () => ({ ...source, ...changes });
+    assert.equal(infoData(node), null);
+  }
+});
+
+test("new selections, disconnects and failed reads cannot show stale metadata", async () => {
+  const { node, source } = graph();
+  const info = new VideoInfo(node);
+  const pending = [];
+  api.fetchApi = (_, { signal }) => new Promise(resolve => pending.push({ resolve, signal }));
+  const first = info.refresh();
+  source.widgets[0].value = "other.mp4";
+  const second = info.refresh();
+  assert.ok(pending[0].signal.aborted);
+  pending[1].resolve(reply({ source: { ...details.source, estimated: true, size: 500e6 }, warning: "Check the model." }));
+  await second;
+  pending[0].resolve(reply());
+  await first;
+  assert.equal(info.rows[2][1].textContent, "≈ 120");
+  assert.equal(info.rows[2][2].textContent, "—");
+  assert.match(info.warning.textContent, /500 MB.*Check the model/);
+  source.widgets[0].value = "bad.mp4";
+  const third = info.refresh();
+  assert.equal(info.rows[2][1].textContent, "—");
+  assert.equal(info.warning.textContent, "");
+  pending[2].resolve({ ok: false, json: async () => ({ error: "private path" }) });
+  await third;
+  assert.match(info.details.textContent, /unavailable/);
+  assert.doesNotMatch(info.details.textContent, /private/);
+  source.widgets[0].value = "loading.mp4";
+  const last = info.refresh();
+  info.clear();
+  pending[3].resolve(reply());
+  await last;
+  assert.ok(pending[3].signal.aborted);
+  assert.equal(info.rows[0][1].textContent, "—");
+});
+
+test("refresh rereads a replaced file and clears its quote without asking Topaz again", async () => {
+  const { node } = graph();
+  const calls = [];
+  api.fetchApi = async path => {
+    calls.push(path);
+    return path.endsWith("/info") ? reply() : reply({ report: "Topaz estimate: 4 credits" });
+  };
+  const box = new Box();
+  box.init(node);
+  box.connectedCallback();
+  try {
+    await box.request();
+    assert.match(box.message.textContent, /4 credits/);
+    box.info.reload.onclick();
+    assert.doesNotMatch(box.message.textContent, /4 credits/);
+    assert.deepEqual(calls, ["/topaz-api/video/info", "/topaz-api/video/estimate", "/topaz-api/video/info"]);
+  } finally {
+    box.disconnectedCallback();
+  }
+});
 
 test("video button sends only the file selection and quote inputs on explicit click", async () => {
   const { node } = graph();

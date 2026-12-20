@@ -1,22 +1,15 @@
+import { linked, loadedFile, VideoInfo } from "./video_info.js";
+
 const { app } = window.comfyAPI.app;
 const NODE = "TopazAPIVideoUpscale";
 const vueNodes = () => app.extensionManager?.setting?.get?.("Comfy.VueNodes.Enabled");
-const height = () => vueNodes() ? 124 : 136;
-
-function linked(node, index) {
-  return node.isInputConnected ? node.isInputConnected(index) : node.inputs[index].link != null;
-}
+const panelHeight = 236;
+const height = () => panelHeight + (vueNodes() ? 0 : 12);
 
 // Never evaluate a workflow to get a quote. Only the native loader and unlinked
 // settings describe the actual input without executing upstream nodes.
-export function previewData(node) {
-  const i = node.inputs?.findIndex(input => input.name === "video");
-  if (!(i >= 0) || !linked(node, i)) return null;
-  const source = node.getInputNode(i);
-  if (source?.comfyClass !== "LoadVideo" || source.mode || source.isUploading) return null;
-  if (source.inputs?.some((_, j) => linked(source, j))) return null;
-  const file = source.widgets?.find(w => w.name === "file")?.value;
-  if (typeof file !== "string" || !file.toLowerCase().endsWith(".mp4")) return null;
+export function previewData(node, file = loadedFile(node)) {
+  if (!file?.toLowerCase().endsWith(".mp4")) return null;
   const data = { file, model: {}, interpolation: {} };
   const fields = ["resolution", "encoder", "compression", "max_credits"];
   const relevant = name => fields.includes(name) || /^(model|interpolation)(\.|$)/.test(name);
@@ -32,20 +25,28 @@ export function previewData(node) {
 
 class VideoEstimate extends HTMLElement {
   connectedCallback() {
-    this.refresh();
+    clearInterval(this.timer);
     this.timer = setInterval(() => this.refresh(), 350);
+    this.refresh();
   }
 
   disconnectedCallback() {
     clearInterval(this.timer);
+    this.timer = null;
+    this.info.clear();
   }
 
   init(node) {
     this.node = node;
-    this.style.cssText = "display:flex;flex-direction:column;gap:5px;padding:5px 8px;width:100%;height:124px;" +
-      "min-height:124px;max-height:124px;" +
+    this.style.cssText = "display:flex;flex-direction:column;gap:5px;padding:5px 8px;width:100%;" +
+      `height:${panelHeight}px;min-height:${panelHeight}px;max-height:${panelHeight}px;` +
       "box-sizing:border-box;border-radius:6px;background:var(--comfy-input-bg,#222);" +
       "color:var(--input-text,#ddd);font:12px/16px system-ui;font-variant-numeric:tabular-nums";
+    this.info = new VideoInfo(node, () => {
+      this.info.clear();
+      this.body = this.file = undefined;
+      this.refresh();
+    });
     this.button = document.createElement("button");
     this.button.type = "button";
     this.button.textContent = "Estimate credits";
@@ -56,26 +57,35 @@ class VideoEstimate extends HTMLElement {
     this.message = document.createElement("div");
     this.message.style.cssText = "white-space:pre-line;overflow-y:auto;user-select:text";
     this.message.setAttribute("aria-live", "polite");
-    this.message.onwheel = event => {
-      if (this.message.scrollHeight > this.message.clientHeight) event.stopPropagation();
+    this.onwheel = event => {
+      if (event.target.scrollHeight > event.target.clientHeight) event.stopPropagation();
     };
-    this.append(this.button, this.message);
+    this.append(this.info.element, this.button, this.message);
     this.refresh();
   }
 
   refresh() {
-    const data = previewData(this.node);
+    const file = loadedFile(this.node);
+    if (this.timer) this.info.refresh(file);
+    const data = previewData(this.node, file);
     const body = data && JSON.stringify(data);
-    if (body === this.body) return;
+    if (body === this.body && file === this.file) return;
     this.body = body;
+    this.file = file;
     this.pending = null;
     this.button.disabled = !body;
     this.button.style.opacity = body ? "1" : "0.6";
     this.button.style.cursor = body ? "pointer" : "default";
     this.message.style.color = "";
-    this.message.textContent = body
-      ? "Send metadata, settings and any prompt to Topaz. No video upload or credit reservation."
-      : "Connect an MP4 from Load Video, or turn on estimate_only and run the workflow.";
+    if (body) {
+      this.message.textContent = "Click to send metadata, settings and any prompt to Topaz. No video upload or credit reservation.";
+    } else if (file && !file.toLowerCase().endsWith(".mp4")) {
+      this.message.textContent = "ComfyUI converts this file to MP4. Run with estimate_only on to check upload size and credits.";
+    } else if (file) {
+      this.message.textContent = "Run with estimate_only on to get a quote using connected settings.";
+    } else {
+      this.message.textContent = "Connect an MP4 from Load Video, or turn on estimate_only and run the workflow.";
+    }
   }
 
   async request() {

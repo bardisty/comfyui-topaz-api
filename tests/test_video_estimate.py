@@ -85,7 +85,9 @@ def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, t
     blocked, report, ui = run(setup, estimate_only=True, max_credits=6)
     assert blocked == "blocked" and ui == {"text": (report,)}
     assert "5–8 credits" in report and "Over max_credits (6)" in report and "available credits" in report
-    assert "2560×1440 @ 48 fps · ~480 frames · 10.00 s" in report
+    assert "Input: 1280×720 @ 24 fps, 120 frames, 5.00 s" in report
+    assert f"{len(b'local conversion')} bytes prepared for upload" in report
+    assert "2560×1440 @ 48 fps, ~480 frames, 10.00 s" in report
     assert [c.args[1:] for c in video._json.await_args_list] == [("POST", video.API + "/"), ("GET", account.BALANCE_API)]
     assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
     video.TopazVideoUpscale._put.assert_not_awaited()

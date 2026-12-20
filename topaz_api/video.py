@@ -161,6 +161,12 @@ def _interpolation_options():
     return options
 
 
+def check_interpolation(name, choice):
+    if (choice != "off" and MODEL_IDS.get(name) in GENERATIVE_IDS
+            and INTERPOLATION[choice] not in GENERATIVE_INTERPOLATION):
+        raise ValueError("Topaz pairs %s only with Apollo or Chronos interpolation, not %s." % (name, choice))
+
+
 def build_filters(model, interpolation):
     # Send only the fields each model's page in Topaz's docs lists.
     filters = []
@@ -185,9 +191,7 @@ def build_filters(model, interpolation):
                     flt[field] = round(float(model[ui_name]), 4)
         filters.append(flt)
     choice = interpolation["interpolation"]
-    if (choice != "off" and filters and filters[0]["model"] in GENERATIVE_IDS
-            and INTERPOLATION[choice] not in GENERATIVE_INTERPOLATION):
-        raise ValueError("Topaz pairs %s only with Apollo or Chronos interpolation, not %s." % (name, choice))
+    check_interpolation(name, choice)
     if choice != "off":
         flt = {"model": INTERPOLATION[choice], "fps": float(interpolation["fps"]), "slowmo": int(interpolation["slowmo"]),
                "duplicate": bool(interpolation["remove_duplicates"])}
@@ -215,6 +219,21 @@ def target_size(width, height, resolution):
     return int(round(w / 4)) * 4, int(round(h / 4)) * 4  # Topaz rounds output sizes to multiples of 4
 
 
+def output_size(src_w, src_h, first_filter, resolution, venc):
+    upscaling = first_filter not in INTERPOLATION.values()
+    out_w, out_h = target_size(src_w, src_h, resolution) if upscaling else (src_w, src_h)
+    model_cap = MODEL_MAX_SIDE.get(first_filter)
+    if model_cap and max(out_w, out_h) > model_cap:
+        raise ValueError("%s outputs at most %d px per side; %dx%d is too large, so pick a smaller resolution"
+                         % (MODEL_NAMES[first_filter], model_cap, out_w, out_h))
+    encoder_cap = ENCODER_MAX_SIDE.get(venc, 8192)
+    if max(out_w, out_h) > encoder_cap:
+        advice = "Use H265, ProRes or AV1." if max(out_w, out_h) <= 8192 else "Reduce the output size."
+        raise ValueError(f"{venc} output is limited to {encoder_cap} px per side. "
+                         f"{out_w}×{out_h} is too large. {advice}")
+    return out_w, out_h
+
+
 def build_request(video_meta, filters, resolution, encoder, compression):
     src_w, src_h, fps, frames, size = video_meta
     num = lambda x: int(x) if float(x).is_integer() else float(x)
@@ -222,18 +241,10 @@ def build_request(video_meta, filters, resolution, encoder, compression):
     for f in filters:
         if "fps" in f:
             f["fps"] = num(f["fps"])
-    upscaling = filters[0]["model"] not in INTERPOLATION.values()
-    out_w, out_h = target_size(src_w, src_h, resolution) if upscaling else (src_w, src_h)
     interp = next((f for f in filters if f["model"] in INTERPOLATION.values()), None)
     out_fps = interp["fps"] if interp else fps
     venc, vprof, container = ENCODERS[encoder]
-    model_cap = MODEL_MAX_SIDE.get(filters[0]["model"])
-    if model_cap and max(out_w, out_h) > model_cap:
-        raise ValueError("%s outputs at most %d px per side; %dx%d is too large, so pick a smaller resolution"
-                         % (MODEL_NAMES[filters[0]["model"]], model_cap, out_w, out_h))
-    if max(out_w, out_h) > ENCODER_MAX_SIDE.get(venc, 8192):
-        raise ValueError("%s output is limited to %d px per side; %dx%d needs H265, ProRes or AV1"
-                         % (venc, ENCODER_MAX_SIDE.get(venc, 8192), out_w, out_h))
+    out_w, out_h = output_size(src_w, src_h, filters[0]["model"], resolution, venc)
     output = {"resolution": {"width": out_w, "height": out_h}, "frameRate": out_fps, "audioCodec": "AAC",
               "audioTransfer": "Copy", "videoEncoder": venc, "videoProfile": vprof, "container": container}
     if venc != "ProRes":
@@ -244,6 +255,14 @@ def build_request(video_meta, filters, resolution, encoder, compression):
     return body, (out_w, out_h, out_fps, container)
 
 
+def check_frames(model_id, frames, prompted):
+    if model_id == "ast-2":
+        limit = AST2_MAX_FRAMES_WITH_PROMPT if prompted else AST2_MAX_FRAMES
+        if frames > limit:
+            raise ValueError("Astra 2%s takes at most %d frames; this video has %d."
+                             % (" with a prompt" if prompted else "", limit, frames))
+
+
 def video_info(video, model, interpolation):
     filters = build_filters(model, interpolation)
     if not filters:
@@ -252,12 +271,7 @@ def video_info(video, model, interpolation):
     fps, frames = float(video.get_frame_rate()), video.get_frame_count()
     if not math.isfinite(fps) or min(w, h, fps, frames) <= 0:
         raise ValueError("Cannot read the video's dimensions, frame rate or frame count.")
-    if filters[0]["model"] == "ast-2":
-        prompted = "prompt" in filters[0]
-        limit = AST2_MAX_FRAMES_WITH_PROMPT if prompted else AST2_MAX_FRAMES
-        if frames > limit:
-            raise ValueError("Astra 2%s takes at most %d frames; this video has %d."
-                             % (" with a prompt" if prompted else "", limit, frames))
+    check_frames(filters[0]["model"], frames, "prompt" in filters[0])
     return (w, h, fps, frames), filters
 
 
@@ -293,14 +307,18 @@ def limit_warning(cost, max_credits):
     return None
 
 
-async def estimate_report(session, body, max_credits):
+def output_timing(duration, fps, slowmo):
+    seconds = duration * slowmo
+    return seconds, round(seconds * fps)
+
+
+async def estimate_report(session, body, max_credits, *, include_input=False):
     # This path can create an estimate, never accept a request or transfer media.
     created = await _json(session, "POST", API + "/", json=body)
     cost = credit_range(created)
     src, out = body["source"], body["output"]
     slowmo = next((f["slowmo"] for f in body["filters"] if "slowmo" in f), 1)
-    duration = src["frameCount"] / src["frameRate"] * slowmo
-    frames = round(duration * out["frameRate"])
+    duration, frames = output_timing(src["frameCount"] / src["frameRate"], out["frameRate"], slowmo)
     size = out["resolution"]
     lines = [f"Topaz estimate: {credit_text(cost)}"]
     if limit_warning(cost, max_credits):
@@ -313,8 +331,13 @@ async def estimate_report(session, body, max_credits):
         else:
             if available < cost[1]:
                 lines.append("WARNING Upper estimate exceeds available credits.")
+    if include_input:
+        dims = src["resolution"]
+        upload = f"{src['size'] / 1e6:.2f} MB" if src["size"] >= 1e6 else f"{src['size']:,} bytes"
+        lines.append(f"Input: {dims['width']}×{dims['height']} @ {src['frameRate']:g} fps, {src['frameCount']} frames, "
+                     f"{src['frameCount'] / src['frameRate']:.2f} s, {upload} prepared for upload")
     lines.extend([
-        f"{size['width']}×{size['height']} @ {out['frameRate']:g} fps · ~{frames} frames · {duration:.2f} s",
+        f"Expected: {size['width']}×{size['height']} @ {out['frameRate']:g} fps, ~{frames} frames, {duration:.2f} s",
         "No video uploaded or credits reserved.",
     ])
     return "\n".join(lines)
@@ -367,7 +390,8 @@ class TopazVideoUpscale(io.ComfyNode):
             search_aliases=["topaz", "upscale", "super resolution", "starlight", "astra", "proteus", "iris", "gaia",
                             "restore faces", "frame interpolation", "slow motion"],
             category="Topaz API/Video",
-            description="Enhance or interpolate video in Topaz's cloud. Use Estimate credits for a connected MP4, "
+            description="Enhance or interpolate video in Topaz's cloud. Connect Load Video for a local preview "
+                        "of input and output dimensions and timing. Use Estimate credits for a connected MP4, "
                         "or enable estimate_only to get a quote for any VIDEO input. Paid runs check max_credits "
                         "before upload and save Topaz's file without re-encoding it. The key comes from "
                         "TOPAZ_API_KEY or <user dir>/topaz_api_key.txt.",
@@ -396,7 +420,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 io.Int.Input("max_credits", default=0, min=0, max=1_000_000, optional=True,
                              tooltip="Stop before reserving credits or uploading if the upper estimate exceeds this "
                                      "per-video limit or is unavailable. 0 disables the check. Final billing may vary."),
-                io.Boolean.Input("estimate_only", default=False, optional=True, label_on="yes · estimate", label_off="no · paid",
+                io.Boolean.Input("estimate_only", default=False, optional=True, label_on="yes (estimate)", label_off="no (paid)",
                                  tooltip="On: run this node for a quote only. Sends video metadata, settings and any "
                                          "prompt to Topaz. Returns a report and blocks the video output. Other nodes can still run."),
             ],
@@ -427,7 +451,7 @@ class TopazVideoUpscale(io.ComfyNode):
             async with _api_session(key) as s:
                 if estimate_only:
                     from comfy_execution.graph import ExecutionBlocker
-                    report = await estimate_report(s, body, max_credits)
+                    report = await estimate_report(s, body, max_credits, include_input=True)
                     return io.NodeOutput(ExecutionBlocker(None), report, ui={"text": (report,)})
 
                 # Only this request's own quote can authorize its paid acceptance.

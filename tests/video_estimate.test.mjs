@@ -7,9 +7,13 @@ globalThis.window = { comfyAPI: { app: { app: { registerExtension() {} } }, api:
 globalThis.HTMLElement = class {
   style = {};
   append() {}
-  setAttribute() {}
+  setAttribute(name, value) { this[name] = value; }
+  replaceChildren(...rows) {
+    this.children = rows;
+    this.textContent = rows.map(row => row.textContent).join("");
+  }
 };
-globalThis.document = { createElement: () => new HTMLElement() };
+globalThis.document = { head: new HTMLElement(), createElement: () => new HTMLElement() };
 globalThis.customElements = { get() {}, define(_, ctor) { Box = ctor; } };
 const { previewData } = await import("../web/video_estimate.js");
 const { infoData, VideoInfo } = await import("../web/video_info.js");
@@ -102,10 +106,13 @@ test("new selections, disconnects and failed reads cannot show stale metadata", 
   assert.equal(info.rows[2][1].textContent, "≈ 120");
   assert.equal(info.rows[2][2].textContent, "—");
   assert.match(info.warning.textContent, /100 GB.*Check the model/);
+  assert.equal(info.warning.hidden, false);
+  assert.equal(info.warning.role, "status");
   source.widgets[0].value = "bad.mp4";
   const third = info.refresh();
   assert.equal(info.rows[2][1].textContent, "—");
   assert.equal(info.warning.textContent, "");
+  assert.equal(info.warning.hidden, true);
   pending[2].resolve({ ok: false, json: async () => ({ error: "private path" }) });
   await third;
   assert.match(info.details.textContent, /unavailable/);
@@ -171,6 +178,8 @@ test("video button sends only the file selection and quote inputs on explicit cl
     compression: "Low", max_credits: 6,
   }]]);
   assert.match(box.message.textContent, /Over limit/);
+  assert.deepEqual(box.message.children.map(row => row.className), ["headline", "warning"]);
+  assert.equal(box.message["aria-live"], "polite");
   node.widgets[1].value = 3;
   box.refresh();
   assert.doesNotMatch(box.message.textContent, /Over limit/);
@@ -289,7 +298,11 @@ test("a slow response cannot overwrite a later quote or submit twice", async () 
   api.fetchApi = () => new Promise(resolve => pending.push(report => resolve({ ok: true, json: () => ({ report }) })));
   const box = new Box();
   box.init(node);
+  box.message.offsetHeight = 100;
   const first = box.request();
+  assert.equal(box.message.style.minHeight, "100px");
+  assert.equal(box.button["aria-disabled"], "true");
+  assert.equal(box.button.disabled, false);
   await box.request();
   assert.equal(pending.length, 1);
   source.widgets[0].value = "new.mp4";
@@ -301,4 +314,20 @@ test("a slow response cannot overwrite a later quote or submit twice", async () 
   await first;
   assert.equal(box.message.textContent, "new quote");
   assert.equal(box.button.disabled, false);
+  assert.equal(box.button["aria-disabled"], "false");
+  assert.equal(box.message.style.minHeight, "");
+});
+
+test("failed quotes show a warning and leave the estimate button ready to retry", async () => {
+  const box = new Box();
+  box.init(graph().node);
+  api.fetchApi = async () => reply({ error: { message: "unexpected response" } });
+  await box.request();
+  assert.equal(box.message.textContent, "Estimate unavailable.");
+  assert.equal(box.message.className, "quote-text warning");
+  assert.equal(box.button["aria-disabled"], "false");
+  api.fetchApi = async () => reply({ report: "Topaz estimate: 3 credits" });
+  await box.request();
+  assert.equal(box.message.className, "quote-text");
+  assert.match(box.message.textContent, /3 credits/);
 });

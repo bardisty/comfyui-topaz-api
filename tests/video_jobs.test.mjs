@@ -61,10 +61,10 @@ test("a reused request is identified on the node without making it a new browser
     graph: { getNodeById: () => node },
     registerExtension: extension => extension.setup(),
   } };
-  globalThis.document = { createElement: () => ({
-    style: {}, addEventListener() {}, append() {}, appendChild() {}, replaceChildren() {},
+  globalThis.document = { head: { append() {} }, createElement: () => ({
+    style: {}, setAttribute() {}, append() {}, replaceChildren() {},
   }) };
-  globalThis.requestAnimationFrame = () => {};
+  globalThis.ResizeObserver = class { observe() {} };
   await import("../web/reports.js");
   announce({ detail: { ...request, reused: true } });
   assert.match(report(), /Reusing an existing job/);

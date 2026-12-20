@@ -53,48 +53,36 @@ export class VideoInfo {
   constructor(node, refresh) {
     this.node = node;
     const panel = this.element = document.createElement("div");
-    panel.style.cssText = "flex:none;user-select:text";
     const table = document.createElement("table");
     table.setAttribute("aria-label", "Source and expected video");
-    table.style.cssText = "width:100%;font:inherit;color:inherit;border-collapse:collapse;table-layout:fixed";
     this.rows = ["Video info", "Resolution", "Frame rate", "Frames", "Duration", "Audio"].map((name, i) => {
       const row = document.createElement("tr");
       const cells = [name, "Source", "Expected"].map((text, j) => {
         const cell = document.createElement(i && j ? "td" : "th");
-        cell.style.cssText = "padding:0;text-align:" + (j ? "right" : "left") + ";font-weight:" + (i ? 400 : 600);
         if (!i) {
           cell.scope = "col";
-          cell.style.paddingBottom = "3px";
-          cell.style.borderBottom = "1px solid var(--border-color,#555)";
           cell.textContent = text;
         } else if (!j) {
           cell.scope = "row";
-          cell.style.opacity = ".8";
           cell.textContent = text;
         }
-        if (i === 1) cell.style.paddingTop = "3px";
         row.append(cell);
         return cell;
       });
       table.append(row);
       return cells;
     }).slice(1);
-    const footer = document.createElement("div");
-    footer.style.cssText = "display:flex;align-items:center;gap:5px;justify-content:space-between;margin-top:4px";
-    this.details = document.createElement("span");
-    this.details.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:pre;opacity:.85";
+    this.details = document.createElement("div");
+    this.details.className = "file-details";
     this.reload = document.createElement("button");
     this.reload.type = "button";
     this.reload.textContent = "Refresh";
     this.reload.title = "Read the file again on the ComfyUI host and clear the previous quote.";
     this.reload.onclick = refresh;
-    this.reload.style.cssText = "padding:1px 0 1px 5px;color:inherit;font:inherit;text-decoration:underline;" +
-      "text-underline-offset:2px;cursor:pointer;background:none;border:0";
-    footer.append(this.details, this.reload);
     this.warning = document.createElement("div");
-    this.warning.style.cssText = "color:var(--p-yellow-400,#f5c542);max-height:48px;overflow-y:auto";
+    this.warning.className = "warning";
     this.warning.setAttribute("role", "status");
-    panel.append(table, footer, this.warning);
+    panel.append(table, this.details);
   }
 
   display(source, output, details, warning = "") {
@@ -105,6 +93,7 @@ export class VideoInfo {
       row[2].textContent = b[i];
     });
     this.details.textContent = this.details.title = details;
+    this.warning.hidden = !warning;
     this.warning.textContent = warning;
   }
 

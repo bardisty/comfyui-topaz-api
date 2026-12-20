@@ -116,6 +116,8 @@ Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the ori
 
 This screenshot uses sample job data. The report shows the delivered size, credits reported by Topaz when available, the original estimate and a process ID for each image. Save the IDs if you need to [recover a job](#recovering-image-jobs). Reused jobs include their original credit amounts.
 
+Long reports scroll inside the node. Press **Tab** to focus the report, then use **Page Down** or **Page Up**. Look for lines marked **WARNING** when checking a batch.
+
 </details>
 
 ### Image credit estimates
@@ -147,7 +149,7 @@ New nodes and older workflows default to `estimate_only` **off**. A paid run che
 
 ![Load Video connected to Topaz API Video Upscale in ComfyUI. Proteus is set to Auto, resolution to 2x source, and audio to Copy. Estimate only is on.](docs/images/video-workflow.png)
 
-*With `estimate_only` on, running the workflow gets a quote. A paid run saves a 2560 × 1440 video at the original 24 fps. No separate Save Video node is needed.*
+*With `estimate_only` on, running the workflow gets a quote. A paid run doubles this 640 × 360 clip to 1280 × 720 at the original 24 fps. No separate Save Video node is needed.*
 
 1. Choose a short MP4 in **Load Video**, or use **Create Video**. Connect `VIDEO` to **Topaz API: Video Upscale (own key)** under **Topaz API → Video**.
 2. Select **Proteus** in the model menu, or click [**Help me choose a model**](#models) → **Clean up everyday footage** → **Apply model**. Choose **2x source** and leave `parameters` on **Auto** and `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**.

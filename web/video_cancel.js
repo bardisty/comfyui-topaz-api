@@ -165,8 +165,6 @@ export function reviewButton(id) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = label;
-  button.style.cssText = "margin-top:6px;padding:4px 10px;border-radius:5px;color:inherit;cursor:pointer;" +
-    "font:12px system-ui;border:1px solid var(--border-color,#666);background:var(--comfy-menu-bg,#333)";
   button.onclick = () => reviewCancellation(id, false, () => {
     button.textContent = "Cancellation requested";
     button.disabled = true;

@@ -1,103 +1,31 @@
+import { addPanelWidget, panelBody, renderLines } from "./node_panel.js";
 import { attachPicker, remember } from "./video_jobs.js";
 import { attachReview, reviewButton } from "./video_cancel.js";
 
 // The report shows on the node itself, so it can be read without wiring a Preview Any node.
 const { app } = window.comfyAPI.app;
 
-const WIDGET = "report";
-const LINE = 15;
-const PAD = 12;
-const MAX = 24 * LINE + PAD;
 const boxes = new WeakMap();
 
-// Nothing is laid out yet, so estimate wrapping from the node width (~6.6 px per monospace character).
-function estimate(node, text) {
-  const perLine = Math.max(Math.floor((node.size[0] - 40) / 6.6), 20);
-  const lines = text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / perLine)), 0);
-  return Math.min(lines * LINE + PAD, MAX);
-}
-
-function setHeight(r, h) {
-  r.height = h;
-  // fixed on all three, so a flex layout (Nodes 2.0) can neither stretch nor squash the box
-  r.box.style.height = r.box.style.minHeight = r.box.style.maxHeight = h + "px";
-}
-
-// the classic canvas needs the node resized around the box; Nodes 2.0 lays the node out itself, and computeSize there
-// would also count the hidden advanced widgets
-function fit(node, exact) {
-  if (app.extensionManager?.setting?.get?.("Comfy.VueNodes.Enabled")) {
-    node.setDirtyCanvas?.(true, true);
-    return;
-  }
-  const size = node.computeSize();
-  node.setSize([Math.max(node.size[0], size[0]), exact ? size[1] : Math.max(node.size[1], size[1])]);
-  node.setDirtyCanvas?.(true, true);
-}
-
-function makeBox() {
-  const box = document.createElement("div");
-  Object.assign(box.style, {
-    flex: "0 0 auto",
-    alignSelf: "flex-start",
-    width: "100%",
-    boxSizing: "border-box",
-    overflowY: "auto",
-    padding: PAD / 2 + "px 6px",
-    borderRadius: "6px",
-    background: "var(--comfy-input-bg, #222)",
-    color: "var(--input-text, #ddd)",
-    cursor: "text",
-    userSelect: "text",
-  });
-  // the text lives in its own element, whose height is the text's whatever the box is stretched to
-  const text = document.createElement("div");
-  Object.assign(text.style, {
-    whiteSpace: "pre-wrap",
-    overflowWrap: "anywhere",
-    font: `11px/${LINE}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`,
-  });
-  box.appendChild(text);
-  // scrolling a long report must not zoom the canvas
-  box.addEventListener("wheel", (e) => {
-    if (box.scrollHeight > box.clientHeight) e.stopPropagation();
-  }, { passive: true });
-  return { box, text, height: 0, message: "" };
-}
-
 function showReport(node, message, requestId) {
-  let r = boxes.get(node);
-  if (!r) {
-    r = makeBox();
-    const widget = node.addDOMWidget(WIDGET, "topaz_api_report", r.box, {
-      serialize: false,
-      hideOnZoom: false,
-      getValue: () => r.message,
-      setValue: () => {},
-      getMinHeight: () => r.height,
-      getMaxHeight: () => r.height,
+  let report = boxes.get(node);
+  if (!report) {
+    const box = document.createElement("div");
+    const body = panelBody(box, "Topaz job report");
+    const text = document.createElement("div");
+    text.className = "report-text";
+    text.setAttribute("aria-live", "polite");
+    body.append(text);
+    report = { box, text, message };
+    boxes.set(node, report);
+    addPanelWidget(node, "report", "topaz_api_report", box, body, {
+      min: 38, max: 380, margin: 4, getValue: () => report.message,
     });
-    widget.serialize = false;
-    boxes.set(node, r);
   }
-  r.message = message;
-  // one element per line, so warnings can stand out in color
-  r.text.replaceChildren(...message.split("\n").map((line) => {
-    const el = document.createElement("div");
-    el.textContent = line || " ";
-    if (line.startsWith("WARNING")) el.style.color = "var(--p-yellow-400, #f5c542)";
-    return el;
-  }));
-  if (requestId) r.text.append(reviewButton(requestId));
-  setHeight(r, estimate(node, message) + (requestId ? 34 : 0));
-  r.box.scrollTop = 0;
-  fit(node, false);
-  // once laid out at its real width, size the box to the text exactly
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    if (!r.text.isConnected || r.text.offsetHeight === 0) return;
-    setHeight(r, Math.min(r.text.offsetHeight + PAD, MAX));
-    fit(node, true);
-  }));
+  report.message = message;
+  renderLines(report.text, message);
+  if (requestId) report.text.append(reviewButton(requestId));
+  report.box.scrollTop = 0;
 }
 
 app.registerExtension({

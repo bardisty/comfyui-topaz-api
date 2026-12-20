@@ -72,7 +72,7 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "Before you run · Topaz credits",
+      "title": "Check Topaz credits before you run",
       "properties": {},
       "widgets_values": ["Check that estimate_only is on before running. If missing, update the pack first. Choose a short MP4 and click Estimate credits. For a paid run, set max_credits and turn estimate_only off."],
       "color": "#432",

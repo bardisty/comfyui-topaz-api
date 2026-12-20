@@ -38,6 +38,23 @@ def test_preserves_starter_order_and_lists_each_supported_model():
     assert len({entry[0] for entry in DEFAULTS.values()}) == len(DEFAULTS)
 
 
+def test_image_presets_cover_their_model_controls_and_build_valid_requests():
+    from topaz_api.image_models import MODELS, PRESETS
+
+    assert set(PRESETS) <= MODELS.keys()
+    count = 0
+    for choice in image.MODEL_GUIDE:
+        name = choice["model"]
+        for preset in choice["presets"]:
+            count += 1
+            settings = preset["settings"]
+            assert set(settings) == {s.name for s in MODELS[name].settings}
+            assert "prompt" not in settings and preset["goal"]
+            _, fields = image.request_fields(dict(model=name, **settings), 1280, 720)
+            assert fields["model"] == DEFAULTS[name][0]
+    assert count == 5
+
+
 @pytest.mark.parametrize("name", DEFAULTS)
 def test_default_request_and_per_image_credit_boundary(name):
     api_name, action, rate, settings = DEFAULTS[name]

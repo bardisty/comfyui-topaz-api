@@ -100,6 +100,8 @@ To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disa
 
 Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension. For a specific size in pixels, set [custom output dimensions](#custom-output-dimensions).
 
+**Compare your result.** In Nodes 2.0, add ComfyUI's built-in [Compare Images](https://github.com/Comfy-Org/embedded-docs/blob/main/comfyui_embedded_docs/docs/ImageCompare/en.md). Connect the original image to `image_a` and the upscaled image to `image_b`, then drag the slider. To compare an existing result without submitting another upscale, use **Load Image** or **Retrieve Image** for the second input in a separate workflow.
+
 <details>
 <summary>How to read the image report</summary>
 
@@ -244,15 +246,24 @@ For a prompt-guided video, choose **Astra 2 (creative)** and describe the scene 
 
 ## Models
 
-Click **Help me choose a model** on either upscale node. Pick a goal and click **Apply model** to use the recommendation. Press **Esc** to leave the node unchanged. The guide works without a key and spends no credits. You can still choose any model from the full `model` menu.
+Click **Help me choose a model** on either upscale node. Under **Models**, pick a goal and click **Apply model** to use the recommendation. Press **Esc** to leave the node unchanged. The guide works without a key and spends no credits. You can still choose any model from the full `model` menu.
 
 Switching models can reset model-specific controls, including prompts. Your scale or resolution, credit limit and `estimate_only` setting stay the same. If a model setting is wired to another node, the guide keeps the connection and explains why it can't switch.
+
+### Model presets
+
+Select **Presets** in the guide to see suggested settings for common tasks. Check the values and click **Apply preset**. You can adjust the controls afterwards and save them with your workflow. Applying a preset never queues a job.
+
+- **Images** have starting points for natural photos, compressed web photos, flat artwork, lettering and scans. For example, **Clean up a compressed web photo** sets Standard 2 to 0.3 sharpening, 0.45 denoising and 0.75 compression repair.
+- **Videos** have starting points for low light, blocky footage, soft faces, animation and gentler Starlight sharpening. Precision presets use **Relative** and reset the remaining model sliders to zero, including hidden ones. Check the advanced inputs to fine-tune them.
+
+Presets leave output size, interpolation, audio, encoding and spending controls alone. Check the new estimate before running. Try a small sample first.
+
+<img src="docs/images/model-guide.png" width="650" alt="Image presets in the model guide showing the model, settings and estimated cost for each choice.">
 
 ### Images
 
 Start with **Standard 2** for a clean enlargement, **Wonder 4** for automatic restoration or **Bloom 2** for creative detail. Scroll down in the guide to compare all 13 models. Each price uses the same dimensions and batch size as the [local estimate](#image-upscale), including manual entries. **Over limit** means the estimate exceeds your `max_credits` setting.
-
-<img src="docs/images/model-guide.png" width="650" alt="Image model guide showing Standard 2 and Wonder 4 at one credit per image. Bloom 2 would cost three credits per image and exceed this workflow's limit.">
 
 | If you're working with… | Try | First adjustment |
 | --- | --- | --- |

@@ -78,7 +78,7 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "Before you run · Topaz credits",
+      "title": "Read the estimated cost",
       "properties": {},
       "widgets_values": ["Check that estimate_only is on. Select an MP4 and run the workflow to see the upper estimate in Preview Any. The Estimate credits button alone does not run connected nodes."],
       "color": "#432",

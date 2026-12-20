@@ -36,27 +36,56 @@ export function selection(node, choice) {
       changes.interpolation = choice.start_interpolation;
     }
   }
+  for (const [key, value] of Object.entries(choice.settings ?? {})) {
+    const name = "model." + key;
+    const control = widget(node, name);
+    if (!changes.model && !control) {
+      return { error: "A preset control is missing. Refresh ComfyUI after updating the pack." };
+    }
+    if (changes.model || control.value !== value) changes[name] = value;
+  }
   return Object.keys(changes).length ? { changes } : {};
 }
 
+function setControl(node, name, value) {
+  const control = widget(node, name);
+  const previous = control.value;
+  control.value = value;
+  control.callback?.(value, app.canvas, node, app.canvas?.graph_mouse, {});
+  node.onWidgetChanged?.(name, value, previous, control);
+}
+
 function apply(node, changes) {
-  // ComfyUI records canvas change events for undo. Apply both combos in one step.
+  // Dynamic combos build their children when the model changes. Resolve the
+  // new controls after that callback, keeping the whole edit in one undo step.
   const graph = node.graph;
+  const previous = node.widgets.filter(w => w.name === "model" || w.name?.startsWith("model."))
+    .map(w => [w.name, w.value]);
   graph?.beforeChange?.();
   graph?.canvasAction?.(canvas => canvas.emitBeforeChange?.());
   try {
-    for (const [name, value] of Object.entries(changes)) {
-      const control = widget(node, name);
-      const previous = control.value;
-      control.value = value;
-      control.callback?.(value, app.canvas, node, app.canvas?.graph_mouse, {});
-      node.onWidgetChanged?.(name, value, previous, control);
+    if (changes.model) setControl(node, "model", changes.model);
+    const rest = Object.entries(changes).filter(([name]) => name !== "model");
+    if (rest.some(([name]) => !widget(node, name))) {
+      for (const [name, value] of previous) {
+        if (widget(node, name)) setControl(node, name, value);
+      }
+      return false;
     }
+    for (const [name, value] of rest) setControl(node, name, value);
+    return true;
   } finally {
     graph?.afterChange?.();
     graph?.canvasAction?.(canvas => canvas.emitAfterChange?.());
     node.setDirtyCanvas?.(true, true);
   }
+}
+
+function presetTip(settings) {
+  const values = Object.entries(settings).filter(([, value]) => value !== 0)
+    .map(([name, value]) => name === "parameters" ? value : name.replaceAll("_", " ") + " " + value);
+  if (Object.values(settings).includes(0)) values.push("other model sliders 0");
+  return values.join(", ") + ".";
 }
 
 function showGuide(node, choices) {
@@ -95,6 +124,10 @@ function showGuide(node, choices) {
       .topaz-guide [role=status] { min-height:2.8em }
       .topaz-guide .warning { font-weight:600 }
       .topaz-guide .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:12px }
+      .topaz-guide .modes { margin-top:12px; display:flex; gap:4px }
+      .topaz-guide .modes[hidden] { display:none }
+      .topaz-guide .modes button { padding:5px 12px; font-size:13px; border-color:transparent }
+      .topaz-guide .modes [aria-pressed=true] { border-color:var(--border-color,#666); background:var(--comfy-input-bg,#333) }
       .topaz-guide button { padding:7px 16px; font:600 14px system-ui; cursor:pointer;
         color:inherit; background:none; border-radius:6px; border:1px solid var(--border-color,#666) }
       .topaz-guide .apply { background:var(--input-text,#eee); color:var(--comfy-menu-bg,#222) }
@@ -104,6 +137,9 @@ function showGuide(node, choices) {
     <header>
       <h2 id="topaz-guide-title">Choose ${video ? "a video" : "an image"} model</h2>
       <div class="current"></div>
+      <div class="modes" role="group" aria-label="Choose by model or preset">
+        <button class="models">Models</button><button class="presets">Presets</button>
+      </div>
     </header>
     <div class="choices" role="radiogroup" aria-label="What do you want to do?"></div>
     <footer>
@@ -116,18 +152,23 @@ function showGuide(node, choices) {
     : current ? "Current model is " + current : "Choose a goal below";
   const confirm = find(".apply");
   const status = find('[role="status"]');
-  let selected = choices.find(c => c.model === current) ?? choices[0];
+  const presets = choices.flatMap(choice => (choice.presets ?? []).map(preset => ({
+    model: choice.model, allowed_interpolation: choice.allowed_interpolation,
+    goal: preset.goal, settings: preset.settings, tip: presetTip(preset.settings),
+  })));
+  let selected;
 
   function preview() {
     const { changes, error } = selection(node, selected);
     confirm.disabled = !changes;
     status.className = error ? "warning" : "";
     if (!changes) {
-      status.textContent = error || "This model is already selected.";
+      status.textContent = error || (selected.settings ? "These settings are already applied." : "This model is already selected.");
       return;
     }
     const notes = [];
     if (changes.model) notes.push("Switching models can reset prompts and sliders.");
+    if (selected.settings) notes.push("You can edit these settings after applying.");
     if (changes.interpolation) notes.push("Enables " + changes.interpolation + ". Check the target fps.");
     notes.push(video ? "Estimate credits again before running." : "Output size and credit limit stay the same.");
     status.textContent = notes.join(" ");
@@ -135,8 +176,7 @@ function showGuide(node, choices) {
   }
 
   const costs = widget(node, "credit_estimate")?.modelCosts?.();
-  let currentLabel;
-  for (const choice of choices) {
+  function addChoice(choice) {
     if (choice.section) {
       const heading = document.createElement("h3");
       heading.textContent = choice.section;
@@ -160,28 +200,45 @@ function showGuide(node, choices) {
     }
     const input = label.querySelector("input");
     input.checked = choice === selected;
-    if (input.checked) {
-      input.autofocus = true;
-      currentLabel = label;
-    }
+    if (input.checked) input.autofocus = true;
     input.onchange = () => {
       selected = choice;
       preview();
     };
     find(".choices").append(label);
+    return label;
   }
-  preview();
+
+  function showList(usePresets) {
+    const list = usePresets ? presets : choices;
+    selected = list.find(c => c.model === current && !selection(node, c).changes)
+      ?? list.find(c => c.model === current) ?? list[0];
+    find(".models").setAttribute("aria-pressed", String(!usePresets));
+    find(".presets").setAttribute("aria-pressed", String(usePresets));
+    confirm.textContent = usePresets ? "Apply preset" : "Apply model";
+    find(".choices").replaceChildren();
+    const labels = list.map(addChoice);
+    preview();
+    if (!dialog.open) dialog.showModal();
+    labels[list.indexOf(selected)].scrollIntoView?.({ block: "nearest" });
+  }
+
+  find(".modes").hidden = !presets.length;
+  find(".models").onclick = () => showList(false);
+  find(".presets").onclick = () => showList(true);
   find(".cancel").onclick = () => dialog.close();
   confirm.onclick = () => {
     const changes = preview();
     if (!changes) return;
-    apply(node, changes);
-    dialog.close();
+    if (apply(node, changes)) dialog.close();
+    else {
+      status.textContent = "A model control is missing. Refresh ComfyUI after updating the pack.";
+      confirm.disabled = true;
+    }
   };
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   document.body.append(dialog);
-  dialog.showModal();
-  currentLabel?.scrollIntoView?.({ block: "nearest" });
+  showList(false);
 }
 
 app.registerExtension({

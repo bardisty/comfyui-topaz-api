@@ -101,9 +101,23 @@ def _model_guide():
          f"or {AST2_MAX_FRAMES:,} without one."),
     ]
     allowed = ["off"] + [name for name, mid in INTERPOLATION.items() if mid in GENERATIVE_INTERPOLATION]
+    def relative(goal, **values):
+        # Reset the other sliders too, including values hidden under advanced inputs.
+        sliders = {name: 0 for _, name, *_ in PRECISION_FIELDS}
+        return dict(goal=goal, settings=dict(parameters="Relative", **(sliders | values)))
+
+    presets = {
+        "prob-4": [
+            relative("Reduce noise in low light", noise=0.25, sharpen=-0.1),
+            relative("Repair blocky online video", compression=0.35, noise=0.1, details=0.1),
+        ],
+        "iris-2": [relative("Bring out detail in soft faces", details=0.15, noise=0.1, sharpen=0.05)],
+        "gcg-5": [relative("Clean up animated outlines", compression=0.15, halo=0.1)],
+        "sl-2.7": [dict(goal="Soften Starlight sharpening", settings=dict(sharpness=2))],
+    }
     guide = []
     for mid, goal, tip in choices:
-        item = dict(model=MODEL_NAMES[mid], goal=goal, tip=tip)
+        item = dict(model=MODEL_NAMES[mid], goal=goal, tip=tip, presets=presets.get(mid, []))
         if mid in GENERATIVE_IDS:
             item["allowed_interpolation"] = allowed
         guide.append(item)

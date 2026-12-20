@@ -38,6 +38,26 @@ def test_guide_uses_available_models_and_matches_interpolation_rules():
             assert "allowed_interpolation" not in item
 
 
+def test_video_presets_reset_every_precision_slider_and_keep_model_limits():
+    count = 0
+    for choice in _model_guide():
+        for preset in choice.get("presets", []):
+            count += 1
+            settings = preset["settings"]
+            assert preset["goal"]
+            model = choice["model"]
+            flt, = build_filters(dict(model=model, **settings), {"interpolation": "off"})
+            if MODEL_KIND[model] == "precision":
+                assert settings.keys() == {"parameters", *(item[1] for item in PRECISION_FIELDS)}
+                assert flt["auto"] == "Relative"
+                for key, name, low, high, *_ in PRECISION_FIELDS:
+                    assert low <= flt[key] == settings[name] <= high
+            else:
+                assert set(settings) == {"sharpness"} and 1 <= flt["sharpness"] <= 5
+                assert "allowed_interpolation" in choice
+    assert count == 5
+
+
 @given(sizes, sizes, st.sampled_from(sorted(RESOLUTIONS)))
 def test_target_size_is_multiple_of_4_and_keeps_orientation(w, h, resolution):
     ow, oh = target_size(w, h, resolution)

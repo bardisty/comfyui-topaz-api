@@ -141,7 +141,25 @@ MODELS = {
 }
 
 MP_PER_CREDIT = {name: spec.mp_per_credit for name, spec in MODELS.items()}
-MODEL_GUIDE = [dict(model=name, goal=spec.goal, tip=spec.tip, section=spec.section) for name, spec in MODELS.items()]
+
+# Starting points for the guide. Applying one edits the existing controls once.
+PRESETS = {
+    "Standard 2": [
+        dict(goal="Keep a clean photo natural", settings=dict(sharpen=0.2, denoise=0.15, fix_compression=0.1)),
+        dict(goal="Clean up a compressed web photo", settings=dict(sharpen=0.3, denoise=0.45, fix_compression=0.75)),
+    ],
+    "Art & CGI": [
+        dict(goal="Smooth flat colors in artwork", settings=dict(sharpen=0.25, denoise=0.35)),
+    ],
+    "Text & Shapes": [
+        dict(goal="Sharpen lettering and logos", settings=dict(sharpen=0.4, denoise=0.1, fix_compression=0.2, opacity=1)),
+    ],
+    "Wonder 3.5": [
+        dict(goal="Restore a slightly faded scan", settings=dict(enhancement_strength="medium")),
+    ],
+}
+MODEL_GUIDE = [dict(model=name, goal=spec.goal, tip=spec.tip, section=spec.section, presets=PRESETS.get(name, []))
+               for name, spec in MODELS.items()]
 
 
 def model_options():

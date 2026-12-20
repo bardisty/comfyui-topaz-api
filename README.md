@@ -10,6 +10,7 @@
   <a href="#recipes">Workflows</a>&emsp;
   <a href="#models">Models</a>&emsp;
   <a href="#costs-and-limits">Costs</a>&emsp;
+  <a href="#job-history">Job history</a>&emsp;
   <a href="#recovering-video-jobs">Recover video</a>&emsp;
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
@@ -21,7 +22,7 @@ Upscale a photo or video to a [custom size](#custom-output-dimensions), restore 
 | Before you run | Local estimate and optional batch limit | [Preview video settings](#video-info) locally, [estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
 | Output | RGB images. Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
 | If you stop | Requests cancellation while waiting for processing | Stops locally. [Review cancellation](#canceling-a-video-job) to see the cost of stopping the Topaz job. |
-| If you retry | Can [reuse recent jobs](#recovering-image-jobs) while ComfyUI stays open | Use [Retrieve Video](#recovering-video-jobs) with the original request ID, even after restarting ComfyUI. |
+| After a restart | Download a completed PNG from [Job history](#job-history). | Open [Retrieve Video](#recovering-video-jobs) from history to finish a download. |
 
 ## Before and after
 
@@ -83,7 +84,7 @@ Click **Check API key & balance** on any node in this pack, or open **Help → T
 
 The key stays out of the browser, saved workflows and output metadata. **On a shared server, anyone with access to ComfyUI can check the balance or cancel a video if they know its request ID.** Anyone who can run the nodes can spend credits. Only give access to people you trust.
 
-To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disable video cancellation and its estimates, set `TOPAZ_API_DISABLE_VIDEO_CANCEL=1`. Restart ComfyUI after changing either setting.
+To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disable video cancellation and its estimates, set `TOPAZ_API_DISABLE_VIDEO_CANCEL=1`. To disable [job history](#job-history), set `TOPAZ_API_DISABLE_HISTORY=1`. Restart ComfyUI after changing these settings.
 
 ## Topaz API: Image Upscale
 
@@ -307,13 +308,31 @@ For a shorter test, **5 seconds at 24 fps** gives 120 frames. Both Starlight mod
 
 During upload, the progress bar tracks bytes sent. If a connection drops or storage returns a temporary error, the node retries only the affected part, up to three attempts in the same run. The ComfyUI log shows the request ID and part number.
 
+## Job history
+
+Open **Help → Topaz API: Job history** in ComfyUI, even on an empty canvas. Search by model, ID, dimensions or video filename, or filter by media type and status. Expand a job to copy its ID and compare requested and delivered dimensions.
+
+<img src="docs/images/job-history.png" width="760" alt="Sample job history showing images and videos, with one completed video expanded to show its ID, dimensions, estimated credits and saved filename.">
+
+**Reload list** reads the last known status from the ComfyUI host. **Refresh status** checks one job with Topaz. Neither action queues a workflow. Image batches have one entry per image. Completed images show reported credits when available. [Video costs are estimates](https://developer.topazlabs.com/reference/video/get-request-status/get-video-request-status), even when the range narrows to one number.
+
+- **Download PNG** saves a completed image to your browser's downloads, including after a restart.
+- **Open Retrieve Video** opens a separate workflow with the request ID filled in. Run it to wait for the job or save the file. For an interrupted upload, refresh the status first.
+- **Review cancellation…** shows the [estimated charge and refund](#canceling-a-video-job) before you decide.
+
+The host keeps the latest **500 jobs for up to 30 days** per ComfyUI profile and API key. This starts with new submissions after the update. Quote-only checks and older jobs are excluded. **Download results promptly.** Topaz can remove the files before their history entries expire.
+
+**Remove…** deletes one local entry. **Clear history…** removes all listed records for this profile and key, including jobs hidden by your filters. Neither cancels jobs, deletes files or clears the separate [recent video list](#recovering-video-jobs). Anyone sharing the same ComfyUI profile and key can see these records and retrieve results. See [storage and privacy](SECURITY.md#job-history).
+
 ## Stopping and recovering jobs
 
-**Check your [Topaz account](https://account.topazlabs.com/manage-api) before resubmitting.** Look for the process ID (image) or request ID (video) in the report, error or ComfyUI log. If an upload stopped before you received an ID, check for a matching job. A second upload can cost credits even if the first result never reached ComfyUI.
+**Check [Job history](#job-history) and your [Topaz account](https://account.topazlabs.com/manage-api) before resubmitting.** You can also find the process ID (image) or request ID (video) in the report, error or ComfyUI log. If an upload stopped before you received an ID, check for a matching job. A second upload can cost credits even if the first result never reached ComfyUI.
 
 ### Recovering image jobs
 
-If a status check or download fails, the node retries automatically. If a batch still stops, **keep ComfyUI running**. Queue the same images in the same order with the same model settings and key to reuse recent jobs. Changing only `max_credits` preserves reuse if the batch passes the check.
+If a status check or download fails, the node retries automatically. After a restart, use [Job history](#job-history) to refresh the status and download each completed image. Running Image Upscale again after restarting can cost credits.
+
+To resume a partial batch inside the workflow, **keep ComfyUI running**. Queue the same images in the same order with the same model settings and key to reuse recent jobs. Changing only `max_credits` preserves reuse if the batch passes the check.
 
 <details>
 <summary>When can an image retry cost credits?</summary>
@@ -328,7 +347,7 @@ The node requests cancellation if you stop while waiting for processing, the wai
 
 **Stop** interrupts the local upload or ends the wait in ComfyUI. Topaz can still hold credits or finish a render. To [cancel the job at Topaz](https://developer.topazlabs.com/reference/video/cancel-request/cancel-video-request), follow these steps without queuing a workflow.
 
-1. Click **Review cancellation…** under the request ID on **Video Upscale**. After a restart, select a recent request or paste its ID on [**Retrieve Video**](example_workflows/retrieve-video.json) and click **Review cancellation…** there.
+1. Click **Review cancellation…** in [Job history](#job-history), under the request ID on **Video Upscale**, or after choosing a request on [**Retrieve Video**](example_workflows/retrieve-video.json).
 2. Verify the request ID and check the estimated charge and refund. Choose **Keep job** or press **Esc** to leave the job alone.
 3. Choose **Cancel Topaz job** only if you're ready to stop the render permanently. The node rechecks the estimate. If the credit amounts changed, review them and confirm again.
 
@@ -340,7 +359,7 @@ This example uses sample data. [Topaz estimates a full refund before processing 
 
 **Running Video Upscale again can start a second paid job.** If ComfyUI stopped, restarted or lost the connection after upload, use **Topaz API: Retrieve Video (own key)** with the same Topaz account.
 
-1. Open the [Retrieve Video workflow](example_workflows/retrieve-video.json) in a new tab, or add just **Retrieve Video** to an empty workflow. This keeps paid nodes out of the queue.
+1. Choose **Open Retrieve Video** in [Job history](#job-history) and skip to step 3. For a job missing from history, open the [Retrieve Video workflow](example_workflows/retrieve-video.json) in a new tab, or add just **Retrieve Video** to an empty workflow. This keeps paid nodes out of the queue.
 2. Choose a recent request by time and output size, or paste the Topaz request ID from the original node, report or ComfyUI log into `request_id`. The ComfyUI prompt ID is a different ID.
 3. Run the workflow. The node waits if Topaz is still processing, then saves the original MP4 or MOV under `filename_prefix` (default `video/topaz`). It returns `video` and `report` and shows a preview. To download another copy, change the prefix and run again.
 
@@ -364,6 +383,7 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | **Estimate credits** is disabled | Connect an MP4 directly from **Load Video** and let the file finish loading. For other inputs or connected settings, turn on `estimate_only` and run. |
 | I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |
 | Retrieve Video can't find my request | Check that it's a Topaz video request ID and that the configured key belongs to the original account. Check Topaz for unfinished uploads, failed jobs or expired files. |
+| A job is missing from history | Click **Reload list**. Check the ComfyUI profile, configured key and host settings. For older jobs or storage errors, look for the ID in the report or ComfyUI log. |
 | A [multipart upload](#large-video-uploads) failed | Check the request ID in Topaz before running again. If processing started, use [Retrieve Video](#recovering-video-jobs). Otherwise, check your connection and make sure the MP4 stayed unchanged during upload. |
 | My video finished but won't preview | Open the saved file in a player that supports its codec. Try H.264 for future MP4 exports. Re-running just to change the codec can cost credits. |
 | ComfyUI crashed or I was charged without a result | Check the [recovery steps](#stopping-and-recovering-jobs) before running again. Keep the job ID for support. |

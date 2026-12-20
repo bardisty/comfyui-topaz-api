@@ -24,3 +24,13 @@ All three nodes read your Topaz API key from the `TOPAZ_API_KEY` environment var
 - Error messages leave out the presigned URLs, which work as short-lived credentials.
 
 Please don't paste API keys into bug reports or exported workflows.
+
+## Job history
+
+The host stores job metadata in `<ComfyUI user dir>/__topaz_api/history.sqlite3`. A fingerprint of the ComfyUI profile and configured Topaz key separates histories. Records contain job IDs, media type, model names, timestamps, last known status, output dimensions, estimates, reported image credits and, when available, the last saved video filename and download expiry. The pack omits API keys, prompts, media, local directory paths, raw API responses and signed URLs. Use a filename prefix that is safe to share with other users of your profile.
+
+Anyone who can use the same ComfyUI profile and key can view and remove its entries, check status and retrieve results. ComfyUI profiles are a convenience on trusted servers. Restrict access to the server and its user directory. Hiding the account balance leaves job costs visible.
+
+Opening the panel, filtering and removing entries are local operations. Refreshing status sends one stored job ID to Topaz. Download PNG requests a download link on the host, fetches the PNG without the API key and returns the file to the browser. Open Retrieve Video copies the job ID into a new workflow. Remove the ID before sharing that workflow.
+
+History keeps up to 500 entries per profile and key. The host prunes entries older than 30 days on the next database access. Clear history removes records for the current profile and key. It leaves files, logs, browser recents and in-memory recovery data intact. Set `TOPAZ_API_DISABLE_HISTORY=1` and restart ComfyUI to disable recording and panel access. Disabling history preserves existing data on disk.

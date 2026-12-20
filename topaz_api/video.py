@@ -11,7 +11,7 @@ import comfy.model_management
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from . import video_jobs, video_upload
+from . import history, video_jobs, video_upload
 from .account import credit_balance
 from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key
 from .dimensions import OutputSizeError, custom_size, size_inputs
@@ -374,9 +374,10 @@ def _api_session(key):
     return aiohttp.ClientSession(headers=headers, timeout=timeout, trust_env=True)
 
 
-async def _finish(session, rid, workdir, filename_prefix, *, details=None, quote=None, max_credits=0, expected_size=None):
+async def _finish(session, rid, workdir, filename_prefix, *, entry, details=None, quote=None, max_credits=0,
+                  expected_size=None):
     path = os.path.join(workdir, "result")
-    status = await video_jobs.receive(session, API, rid, path, recovering=details is None)
+    status = await video_jobs.receive(session, API, rid, path, recovering=details is None, entry=entry)
     try:
         width, height, container = video_jobs.media_info(path)
         full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
@@ -388,6 +389,7 @@ async def _finish(session, rid, workdir, filename_prefix, *, details=None, quote
         raise RuntimeError("Could not read or save the video. Check the output folder and free space. "
                            f"Use Retrieve Video with request {rid} to download it again.") from None
 
+    await entry.update("complete", size=(width, height), filename=filename)
     if details is None:
         details = [f"Retrieved {width}×{height} {container.upper()} from an existing job. No new render submitted."]
     if expected_size and expected_size != (width, height):
@@ -501,17 +503,21 @@ class TopazVideoUpscale(io.ComfyNode):
                 logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
                              rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
                 video_jobs.announce(rid, out_w, out_h)
-                await cls._submit(s, rid, src_path, original)
+                names = [model["model"]] if model["model"] != NO_UPSCALE else []
+                if interpolation["interpolation"] != "off":
+                    names.append(interpolation["interpolation"])
+                entry = await history.record(key, "video", rid, " + ".join(names), (out_w, out_h), quote)
+                await cls._submit(s, rid, src_path, original, entry)
                 details = [
                     " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
                     "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
                         src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
                 ]
-                return await _finish(s, rid, workdir, filename_prefix, details=details, quote=quote,
+                return await _finish(s, rid, workdir, filename_prefix, entry=entry, details=details, quote=quote,
                                      max_credits=max_credits, expected_size=(out_w, out_h))
 
     @staticmethod
-    async def _submit(session, rid, src_path, original):
+    async def _submit(session, rid, src_path, original, entry=None):
         canceled = video_jobs.cancellation_event(rid)
 
         def check():
@@ -528,6 +534,8 @@ class TopazVideoUpscale(io.ComfyNode):
                 video_upload.check_source(source, original)
                 check()
                 accepted = await _json(session, "PATCH", f"{API}/{rid}/accept")
+                if entry:
+                    await entry.update("accepted")
                 stage = "upload"
                 results = await _interruptible(
                     video_upload.upload(source, original, accepted.get("urls"), rid, check), check)
@@ -535,6 +543,8 @@ class TopazVideoUpscale(io.ComfyNode):
             stage = "upload confirmation"
             await _json(session, "PATCH", f"{API}/{rid}/complete-upload/",
                         json={"uploadResults": results})
+            if entry:
+                await entry.update("submitted")
         except (comfy.model_management.InterruptProcessingException, asyncio.CancelledError):
             logging.warning("Stopped during %s. Check Topaz request %s before submitting again.", stage, rid)
             raise
@@ -579,10 +589,12 @@ class TopazRetrieveVideo(io.ComfyNode):
     async def execute(cls, request_id, filename_prefix="video/topaz") -> io.NodeOutput:
         rid = video_jobs.request_id(request_id)
         logging.info("Retrieving Topaz request %s", rid)
-        async with _api_session(api_key()) as session:
+        key = api_key()
+        entry = await history.record(key, "video", rid, new=False)
+        async with _api_session(key) as session:
             with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                              ignore_cleanup_errors=True) as workdir:
-                return await _finish(session, rid, workdir, filename_prefix)
+                return await _finish(session, rid, workdir, filename_prefix, entry=entry)
 
 
 NODES = [TopazVideoUpscale, TopazRetrieveVideo]

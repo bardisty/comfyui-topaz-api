@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import aiohttp
 from aiohttp import web
 
-from . import video, video_jobs
+from . import history, video, video_jobs
 from .client import TopazHTTPError, _json, api_key
 
 
@@ -73,7 +73,7 @@ def _single_delete():
     return trace
 
 
-async def _review(session, rid, key_id, token):
+async def _review(session, rid, key_id, token, entry):
     url = f"{video.API}/{rid}"
     prior = _reviews.get(rid)
     if token is not None:
@@ -85,6 +85,7 @@ async def _review(session, rid, key_id, token):
     estimate = _estimate(data, rid)
     _reviews.pop(rid, None)
     if "progress" not in estimate:
+        await entry.update(estimate["status"])
         return _reply(**estimate)
 
     # Progress can advance between clicks. Require fresh consent whenever
@@ -101,6 +102,7 @@ async def _review(session, rid, key_id, token):
         async with session.delete(url, allow_redirects=False) as response:
             if response.status in (200, 204):
                 video_jobs.cancellation_event(rid).set()
+                await entry.update("canceling")
                 return _reply(status="submitted" if response.status == 200 else "canceling")
             if 400 <= response.status < 500:
                 return _reply(409, error="declined")
@@ -137,7 +139,12 @@ async def _handle(request, *, confirm):
         headers = {"X-API-Key": key, "accept": "application/json"}
         async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=15),
                                          trust_env=True, trace_configs=[_single_delete()]) as session:
-            return await _review(session, rid, hashlib.sha256(key.encode()).digest(), token)
+            try:
+                scope = history.owner(key, history.request_profile(request))
+            except KeyError:
+                scope = b""
+            entry = history.Job(scope, "video", rid)
+            return await _review(session, rid, hashlib.sha256(key.encode()).digest(), token, entry)
     except TopazHTTPError as exc:
         error = {400: "unavailable", 401: "key", 403: "denied", 404: "missing", 410: "missing",
                  429: "rate_limited"}.get(exc.status, "estimate")

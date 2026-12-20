@@ -19,6 +19,7 @@ import comfy.model_management
 import comfy.utils
 from comfy_api.latest import io
 
+from . import history
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key
 from .dimensions import custom_size, size_inputs
 
@@ -203,11 +204,13 @@ class _StopJob(RuntimeError):
     pass
 
 
-async def _poll(session, process_id, progress, index, remaining=None):
+async def _poll(session, process_id, progress, index, remaining=None, entry=None):
     while True:
         _check_interrupt()
         status = await _json(session, "GET", f"{API}/status/{process_id}", retry_get=True, required_field="status")
         state = status["status"].strip().lower()
+        if entry and entry.last != history.state(state):
+            await entry.observe(status)
         if state in ("completed", "complete"):
             return status
         if state in ("failed", "cancelled", "canceled", "error"):
@@ -235,7 +238,7 @@ async def _cancel(session, job):
     logging.warning("Could not confirm cancellation of Topaz %s. It may still finish and be billed.", pid)
 
 
-async def _wait(session, job, progress, index, remaining):
+async def _wait(session, job, progress, index, remaining, entry=None):
     deadline = time.monotonic() + TIMEOUT_SECONDS
 
     def check():
@@ -244,12 +247,14 @@ async def _wait(session, job, progress, index, remaining):
             raise _StopJob("Topaz exceeded the three-hour wait. Check the dashboard for billing status.")
 
     try:
-        return await _interruptible(_poll(session, job.pid, progress, index, remaining), check)
+        return await _interruptible(_poll(session, job.pid, progress, index, remaining, entry), check)
     except _JobFailed:
         job.pid = ""
         raise
     except (comfy.model_management.InterruptProcessingException, asyncio.CancelledError, _StopJob) as exc:
         await _cancel(session, job)
+        if entry and not job.pid:
+            await entry.update("canceled")
         if isinstance(exc, _StopJob):
             outcome = ("Cancellation unconfirmed. The job may still be billed." if job.pid else
                        "Topaz confirmed cancellation. Partial charges may apply.")
@@ -366,6 +371,7 @@ class TopazImageUpscale(io.ComfyNode):
                     data = _png(frame)
                     async with _claim(key, fields, index, data) as job:
                         remaining = None
+                        new = not job.pid
                         if job.pid:
                             reused += 1
                         else:
@@ -376,7 +382,8 @@ class TopazImageUpscale(io.ComfyNode):
                             job.created = time.time()
                         ids.append(job.pid)
                         logging.info("Topaz %s image %d/%d: %s", name, index + 1, batch, job.pid)
-                        status = await _wait(api, job, progress, index, remaining)
+                        entry = await history.record(key, "image", job.pid, name, (width, height), (each, each), new=new)
+                        status = await _wait(api, job, progress, index, remaining, entry)
                         cost = _credits(status)
                         costs.append(cost)
                         used += each if cost is None else cost
@@ -385,6 +392,7 @@ class TopazImageUpscale(io.ComfyNode):
                         pixels = await _interruptible(_download(api, storage, job.pid), _check_interrupt)
                     # Preserve the delivered pixels even if Topaz rounded the requested dimensions.
                     oh, ow, _ = pixels.shape
+                    await entry.update("complete", credits=cost, size=(ow, oh))
                     if output is None:
                         output = np.empty((batch, oh, ow, 3), dtype=np.float32)
                         if (ow, oh) != (width, height):

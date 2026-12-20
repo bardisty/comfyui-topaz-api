@@ -60,13 +60,15 @@ class _Unavailable(RuntimeError):
     """A known state where repeating the same GET will not recover a video."""
 
 
-async def _poll(session, api, rid, recovering):
+async def _poll(session, api, rid, recovering, entry=None):
     progress = comfy.utils.ProgressBar(100)
     last = None
     while True:
         status = await _json(session, "GET", f"{api}/{rid}/status", retry_get=True, required_field="status",
                              timeout=aiohttp.ClientTimeout(total=60, sock_connect=30))
         state = status["status"].strip().lower()
+        if entry and state != last:
+            await entry.observe(status)
         if state == "requested":
             raise _Unavailable("This is an unaccepted quote. There is no render to retrieve.")
         if recovering and state == "accepted":
@@ -132,7 +134,7 @@ async def _download(download, path):
                 await asyncio.sleep(2 ** attempt)
 
 
-async def receive(session, api, rid, path, *, recovering):
+async def receive(session, api, rid, path, *, recovering, entry=None):
     hint = f"Use Retrieve Video with request {rid}. Running Video Upscale again can charge twice."
     canceled = cancellation_event(rid)
 
@@ -147,7 +149,7 @@ async def receive(session, api, rid, path, *, recovering):
     stage = "check status"
     try:
         check()
-        status = await asyncio.wait_for(_interruptible(_poll(session, api, rid, recovering), check), TIMEOUT_SECONDS)
+        status = await asyncio.wait_for(_interruptible(_poll(session, api, rid, recovering, entry), check), TIMEOUT_SECONDS)
         check()
         stage = "download the result"
         await _interruptible(_download(status.get("download"), path), check)

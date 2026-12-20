@@ -5,6 +5,7 @@ import sys
 import types
 from unittest.mock import MagicMock
 
+import pytest
 from hypothesis import settings
 
 
@@ -44,6 +45,7 @@ class _ComfyExtension:
 
 
 comfy = _stub("comfy")
+_stub("comfy.cli_args", args=types.SimpleNamespace(multi_user=False))
 for sub in ("model_management", "utils"):
     setattr(comfy, sub, _stub("comfy." + sub))
 comfy.model_management.InterruptProcessingException = type("InterruptProcessingException", (BaseException,), {})
@@ -54,3 +56,11 @@ _stub("comfy_api.latest", ComfyExtension=_ComfyExtension, io=_stub("comfy_api.la
 settings.register_profile("ci", max_examples=300, deadline=None)
 settings.register_profile("dev", max_examples=100, deadline=None)
 settings.load_profile("dev")
+
+
+@pytest.fixture(autouse=True)
+def _history_directory(monkeypatch, tmp_path_factory):
+    directory = tmp_path_factory.mktemp("profile")
+    monkeypatch.setattr(sys.modules["folder_paths"], "get_user_directory", lambda: str(directory))
+    monkeypatch.delenv("TOPAZ_API_DISABLE_HISTORY", raising=False)
+    return directory

@@ -9,7 +9,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import TopazAPIExtension, account, video, video_jobs, video_preview
+from topaz_api import TopazAPIExtension, account, history, video, video_jobs, video_preview
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
 
@@ -141,6 +141,7 @@ def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, t
     video.video_upload._put.assert_not_awaited()
     video_jobs._download.assert_not_awaited()
     assert not list(tmp_path.iterdir())
+    assert not history.entries(history.owner("local-test-key", "default"))
 
 
 def test_new_quote_rechecked_for_paid_run_even_after_successful_preview(setup):
@@ -173,6 +174,9 @@ def test_paid_request_accepts_same_id_at_limit_and_preserves_uncapped_workflows(
         ("PATCH", f"{video.API}/{RID}/complete-upload/"), ("GET", f"{video.API}/{RID}/status"),
     ]
     assert list(tmp_path.iterdir()) == [Path(clip.path)]
+    row, = history.entries(history.owner("local-test-key", "default"))
+    assert (row["id"], row["status"], row["filename"]) == (RID, "complete", "clip_00001_.mp4")
+    assert (row["low"], row["high"], row["credits"]) == (6, 6, None)
 
 
 def test_interrupt_while_quoting_does_not_reserve_credits(setup, monkeypatch):
@@ -197,8 +201,14 @@ def test_ambiguous_upload_confirmation_recovers_by_id_without_another_submission
     assert RID in str(exc.value) and "Retrieve Video" in str(exc.value) and "secret" not in str(exc.value)
     assert not list(tmp_path.iterdir())
 
+    scope = history.owner("local-test-key", "default")
+    row, = history.entries(scope)
+    assert row["id"] == RID and row["status"] == "accepted" and row["filename"] is None
+    assert row["model"] == "Proteus" and row["width"] == 2560 and row["height"] == 1440
     video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(b"result")
     clip, report, _ = asyncio.run(video.TopazRetrieveVideo.execute(RID))
+    saved, = history.entries(scope)
+    assert saved["seq"] == row["seq"] and saved["status"] == "complete" and saved["filename"] == Path(clip.path).name
     assert Path(clip.path).read_bytes() == b"result" and RID in report
     assert [c.args[1] for c in video._json.await_args_list] == ["POST", "PATCH", "PATCH", "GET"]
     assert video._json.await_args.args[2] == f"{video.API}/{RID}/status"

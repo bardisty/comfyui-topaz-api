@@ -11,7 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from topaz_api import comfy_entrypoint, image
+from topaz_api import comfy_entrypoint, history, image
 
 
 def test_guide_covers_every_priced_image_model_once():
@@ -214,6 +214,10 @@ def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch, opti
     result, report, ui = asyncio.run(run())
     assert uploads == [0, 0, 255] and polls == ["0", "0", "0", "1"]
     assert downloads == [0, 0, 0, 1]
+    rows = history.entries(history.owner("test-secret", "default"))
+    assert [(r["id"], r["model"], r["status"], r["credits"], r["low"], r["high"]) for r in rows] == [
+        ("1", "Standard 2", "complete", 1, 1, 1), ("0", "Standard 2", "complete", 1, 1, 1)]
+    assert all((r["delivered_width"], r["delivered_height"]) == size and r["filename"] is None for r in rows)
     assert result.shape == (2, size[1], size[0], 3) and result.dtype == np.float32
     np.testing.assert_allclose(result[:, 0, 0], [[0, 128 / 255, 0], [1, 128 / 255, 0]])
     assert report.splitlines() == [
@@ -264,6 +268,10 @@ def test_repeat_recovers_partial_batch_and_rounded_sizes_without_another_charge(
     assert "Reused 2" in report
     run_batch(3)
     assert mock_batch.await_count == 2
+    rows = history.entries(history.owner("test-key", "default"))
+    assert len(rows) == 2
+    assert all((r["width"], r["height"], r["delivered_width"], r["delivered_height"]) == (12, 8, 13, 9)
+               for r in rows)
     monkeypatch.setenv("TOPAZ_API_KEY", "other-key")
     run_batch()
     assert mock_batch.await_count == 4

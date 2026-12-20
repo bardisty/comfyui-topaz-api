@@ -33,17 +33,17 @@ Upscale a photo or video to a [custom size](#custom-output-dimensions), restore 
 
 Open a preview and drag the divider to compare the original with the result. These are **Topaz's own examples**, each with a different source.
 
-| [Standard 2][standard-view] · Photo detail | [Wonder 4][wonder-view] · Restoration | [Bloom 2][bloom-view] · Creative detail |
+| [Standard 2][standard-view] for photo detail | [Wonder 4][wonder-view] for restoration | [Bloom 2][bloom-view] for creative detail |
 | :---: | :---: | :---: |
 | [![Macaw feathers before and after a 4× upscale][standard-thumb]][standard-view] | [![Family portrait before and after restoration][wonder-thumb]][wonder-view] | [![Dragon illustration before and after creative enhancement][bloom-thumb]][bloom-view] |
-| **[Proteus][proteus-view] · Video cleanup** | **[Starlight 2.7][starlight-view] · AI video** | **[Starlight Fast 3][fast-view] · AI video** |
+| **[Proteus][proteus-view] for video cleanup** | **[Starlight 2.7][starlight-view] for AI video** | **[Starlight Fast 3][fast-view] for AI video** |
 | [![Underwater footage before and after Proteus][proteus-thumb]][proteus-view] | [![Spaceship scene before and after Starlight 2.7 at 4K][starlight-thumb]][starlight-view] | [![Period drama scene before and after Starlight Fast 3][fast-thumb]][fast-view] |
 
 ## Before you install
 
 - **ComfyUI 0.47.4 or newer** includes the Python dependencies. Topaz runs the models, so you don't need a local Topaz app, model downloads or a dedicated GPU for these nodes.
 - **Rendering requires a Topaz account, an [API key](#your-api-key) and credits.** You can try the [image estimate workflow](example_workflows/image-estimate.json) without a key. Existing cloud credits work without a separate API subscription. Unlimited rendering in a Topaz app doesn't cover API jobs. [Topaz billing FAQ](https://developer.topazlabs.com/getting-started/faqs)
-- **Processing uploads your media**, settings and any prompt. Video estimates send metadata, settings and any prompt without uploading the video. Topaz says it deletes source and output files seven days after processing. [File retention](https://developer.topazlabs.com/getting-started/faqs) · [How the pack handles your data](SECURITY.md#api-keys)
+- **Processing uploads your media**, settings and any prompt. Video estimates send metadata, settings and any prompt without uploading the video. Topaz says it [deletes source and output files seven days after processing](https://developer.topazlabs.com/getting-started/faqs). See [how the pack handles your data](SECURITY.md#api-keys).
 
 This is a community project. Topaz Labs doesn't make or support it.
 
@@ -382,7 +382,7 @@ Show advanced inputs to adjust detail, compression artifact recovery, noise, hal
 
 To change only the frame rate, set `model` to **None (interpolation only)**, choose an interpolation model, and set the target `fps`. The node keeps the source dimensions. You can also interpolate as part of an upscale.
 
-Try **Apollo** for exact multiples such as 24 → 48 fps, **Chronos** for layered movement or **Aion** for complex slow motion. The Fast variants favor simpler motion and shorter processing times. [Topaz interpolation guide](https://developer.topazlabs.com/video-models/frame-interpolation) · [Slow-motion examples](https://docs.topazlabs.com/video-ai/filters/frame-interpolation)
+Try **Apollo** for exact multiples such as 24 → 48 fps, **Chronos** for layered movement or **Aion** for complex slow motion. The Fast variants favor simpler motion and shorter processing times. See [Topaz's interpolation guide](https://developer.topazlabs.com/video-models/frame-interpolation) and [slow-motion examples](https://docs.topazlabs.com/video-ai/filters/frame-interpolation).
 
 - **Starlight and Astra** support Apollo and Chronos.
 - **Precision and interpolation-only jobs** also support Apollo Fast, Chronos Fast, and Aion.

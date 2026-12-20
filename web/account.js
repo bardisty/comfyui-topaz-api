@@ -25,8 +25,8 @@ function render(dialog, data) {
   if (!Object.hasOwn(messages, status) || (status === "ok" && !isCredit(data.available_credits))) status = "unavailable";
   const [heading, message] = messages[status];
   const verified = status === "ok" || status === "hidden";
-  const source = data.source === "TOPAZ_API_KEY" ? "Environment variable · TOPAZ_API_KEY"
-    : data.source === "topaz_api_key.txt" ? "ComfyUI user folder · topaz_api_key.txt" : "";
+  const source = data.source === "TOPAZ_API_KEY" ? "TOPAZ_API_KEY environment variable"
+    : data.source === "topaz_api_key.txt" ? "topaz_api_key.txt in the ComfyUI user folder" : "";
   find("strong").textContent = heading;
   find("strong").className = verified ? "verified" : "warning";
   find(".source").textContent = source;
@@ -42,15 +42,20 @@ function render(dialog, data) {
       value.textContent = data[field].toLocaleString();
       list.append(term, value);
     }
-    find("time").textContent = "Credits · " + new Date().toLocaleTimeString();
+    const checked = new Date();
+    find("time").dateTime = checked.toISOString();
+    find("time").textContent = "Checked at " + checked.toLocaleTimeString();
     find("section").hidden = false;
   }
 }
 
 async function check(dialog, signal) {
   const refresh = dialog.querySelector(".refresh");
-  if (refresh.disabled) return;
-  refresh.disabled = true;
+  if (refresh.getAttribute("aria-disabled") === "true") return;
+  // Keep focus and the Refresh button's position while clearing the old balance.
+  refresh.setAttribute("aria-disabled", "true");
+  const details = dialog.querySelector('[role="status"]');
+  details.style.minHeight = details.offsetHeight + "px";
   const status = dialog.querySelector("strong");
   status.textContent = "Checking with Topaz…";
   status.className = "";
@@ -67,7 +72,8 @@ async function check(dialog, signal) {
   } catch {
     if (dialog.open) render(dialog, { status: "offline" });
   } finally {
-    refresh.disabled = false;
+    details.style.minHeight = "";
+    refresh.setAttribute("aria-disabled", "false");
   }
 }
 
@@ -81,11 +87,12 @@ function showAccount() {
       dialog.topaz-account { position:fixed; inset:0; margin:auto; padding:20px; width:min(380px,92vw);
         box-sizing:border-box; color:var(--input-text,#eee); background:var(--comfy-menu-bg,#222);
         border:1px solid var(--border-color,#555); border-radius:12px; box-shadow:0 14px 52px #0005;
-        font:14px/1.45 system-ui; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+        font:14px/1.45 system-ui; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+        -webkit-font-smoothing:antialiased }
       .topaz-account::backdrop { background:#0006 }
       .topaz-account header,.topaz-account footer { display:flex; align-items:center; justify-content:space-between; gap:12px }
-      .topaz-account header { margin-bottom:16px }
-      .topaz-account h2 { margin:0; font:600 18px/1.3 system-ui }
+      .topaz-account header { margin:-8px -8px 8px 0 }
+      .topaz-account h2 { margin:0; font:600 18px/1.3 system-ui; text-wrap:balance }
       .topaz-account strong { display:flex; align-items:center; gap:7px }
       .topaz-account strong::before { content:""; width:8px; height:8px; border-radius:50%; background:currentColor }
       .topaz-account .verified::before { background:#39b67f }
@@ -94,22 +101,33 @@ function showAccount() {
       .topaz-account .source:not(:empty) { margin-top:3px }
       .topaz-account .message:not(:empty) { margin-top:12px }
       .topaz-account section { margin-top:18px; padding:12px 14px; border-radius:7px; background:var(--comfy-input-bg,#333) }
+      .topaz-account .balance-heading { display:flex; justify-content:space-between; align-items:baseline;
+        flex-wrap:wrap; gap:2px 12px }
+      .topaz-account h3 { margin:0; font:600 14px/1.45 system-ui }
       .topaz-account dl { display:grid; grid-template-columns:1fr auto; align-items:baseline; gap:4px 16px; margin:4px 0 0 }
       .topaz-account dd { text-align:right; margin:0 }
       .topaz-account dd:first-of-type { font-size:22px; font-weight:600 }
       .topaz-account footer { margin-top:20px }
-      .topaz-account a { color:inherit; font-size:13px; text-decoration:underline; text-underline-offset:3px }
+      .topaz-account :is(a,button) { min-height:44px; box-sizing:border-box; touch-action:manipulation }
+      .topaz-account :focus-visible { outline:2px solid currentColor; outline-offset:2px }
+      .topaz-account a { display:flex; align-items:center; color:inherit; font-size:13px;
+        text-decoration:underline; text-underline-offset:3px }
       .topaz-account button { padding:6px 14px; border-radius:6px; color:inherit; background:var(--comfy-input-bg,#333);
         font:inherit; border:1px solid var(--border-color,#555); cursor:pointer }
-      .topaz-account button:hover { background:var(--comfy-input-bg-hover,#8884) }
-      .topaz-account button:disabled { opacity:.6; cursor:wait }
-      .topaz-account .close { display:grid; place-items:center; width:28px; height:28px; background:none;
+      @media (hover:hover) and (pointer:fine) {
+        .topaz-account button:not([aria-disabled=true]):hover { background:var(--comfy-input-bg-hover,#8884) }
+      }
+      .topaz-account button[aria-disabled=true] { opacity:.65; cursor:wait }
+      .topaz-account .close { display:grid; place-items:center; min-width:44px; background:none;
         border:0; padding:0; font-size:22px; line-height:1 }
     </style>
     <header><h2 id="topaz-account-title">Topaz API account</h2><button class="close" aria-label="Close">×</button></header>
     <div role="status" aria-live="polite" aria-atomic="true">
       <strong></strong><div class="source"></div>
-      <section hidden><time></time><dl></dl></section>
+      <section hidden>
+        <div class="balance-heading"><h3>Credits</h3><time></time></div>
+        <dl></dl>
+      </section>
       <div class="message"></div>
     </div>
     <footer>

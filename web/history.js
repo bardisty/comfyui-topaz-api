@@ -1,0 +1,344 @@
+import { reviewCancellation } from "./video_cancel.js";
+import { UUID } from "./video_jobs.js";
+
+const states = {
+  requested: "Acceptance unconfirmed", accepted: "Awaiting upload", submitted: "Uploaded", pending: "Pending",
+  queued: "Queued", initializing: "Initializing", preprocessing: "Preprocessing", processing: "Processing",
+  postprocessing: "Postprocessing", canceling: "Canceling", canceled: "Canceled", failed: "Failed",
+  complete: "Complete", expired: "Expired", deleted: "Deleted",
+};
+const errors = {
+  disabled: "This host has disabled Topaz job history.",
+  key: "Check the Topaz API key on the ComfyUI host.",
+  denied: "This key cannot access the job.",
+  missing: "This entry is no longer in the current history. Reload the list.",
+  gone: "Topaz couldn't find this job. Its result may have expired.",
+  rate_limited: "Too many requests. Try again later.",
+  unavailable: "Topaz couldn't return this status or result. Try again later.",
+  storage: "Couldn't access job history. Check the ComfyUI user directory.",
+};
+const pageSize = 30;
+const command = "TopazAPI.JobHistory";
+const date = ms => new Date(ms).toLocaleString();
+const size = (w, h) => w && h ? w + " × " + h : "Unknown";
+const estimate = job => job.low == null ? "Unknown" : job.low === job.high ? String(job.low) : job.low + "–" + job.high;
+const expired = job => job.expires != null && job.expires <= Date.now();
+
+export function group(job) {
+  if (job.status === "complete") return "complete";
+  if (["failed", "canceled", "expired", "deleted"].includes(job.status)) return "stopped";
+  return "active";
+}
+
+export function matches(job, text, kind, status) {
+  if (kind && job.kind !== kind || status && group(job) !== status) return false;
+  const haystack = [job.model, job.kind, job.id, job.filename, states[job.status],
+    size(job.width, job.height), size(job.delivered_width, job.delivered_height)].join(" ").toLowerCase();
+  const query = text.trim().toLowerCase().replace(/(\d)\s*[x×]\s*(?=\d)/g, "$1 × ");
+  return query.split(/\s+/).every(word => haystack.includes(word));
+}
+
+// Load a separate workflow with exactly one unpaid node. The user decides when to run it.
+export function openVideo(app, id) {
+  if (!UUID.test(id)) throw new Error();
+  return app.loadApiJson({
+    1: { class_type: "TopazAPIRetrieveVideo", inputs: { request_id: id, filename_prefix: "video/topaz" } },
+  }, "Retrieve " + id.slice(0, 8));
+}
+
+function element(tag, text = "", className = "") {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  el.className = className;
+  return el;
+}
+
+function button(label, handler) {
+  const el = element("button", label);
+  el.type = "button";
+  el.onclick = handler;
+  return el;
+}
+
+function summary(job) {
+  const line = element("summary");
+  const title = element("div");
+  title.append(element("strong", job.model), element("small", date(job.created)));
+  const media = element("div");
+  media.append(element("span", job.kind === "video" ? "Video" : "Image"),
+    element("small", size(job.delivered_width || job.width, job.delivered_height || job.height)));
+  const cost = element("div", "", "cost");
+  const n = job.credits ?? estimate(job);
+  cost.append(element("span", n === "Unknown" ? n : n + (Number(n) === 1 ? " credit" : " credits")),
+    element("small", job.credits == null ? "Estimated" : "Reported"));
+  line.append(title, media, element("span", states[job.status], "state " + group(job)), cost);
+  return line;
+}
+
+function details(job, panel) {
+  const content = element("section");
+  const identifier = element("div", "", "identifier");
+  identifier.append(element("code", job.id), button("Copy ID", async () => {
+    try {
+      await navigator.clipboard.writeText(job.id);
+      panel.say("ID copied.");
+    } catch {
+      panel.say("Select the ID and copy it manually.");
+    }
+  }));
+  const facts = element("dl");
+  function fact(name, value) {
+    facts.append(element("dt", name), element("dd", value));
+  }
+  fact("Updated", date(job.updated));
+  fact("Requested", size(job.width, job.height));
+  if (job.delivered_width) fact("Delivered", size(job.delivered_width, job.delivered_height));
+  fact("Estimated credits", estimate(job));
+  if (job.credits != null) fact("Reported credits", job.credits);
+  if (job.filename) fact("Last saved as", job.filename);
+  if (job.expires) fact(expired(job) ? "Download expired" : "Download expires", date(job.expires));
+  const actions = element("div", "", "actions");
+  actions.append(button("Refresh status", () => panel.request({ action: "refresh", seq: job.seq })));
+  if (job.kind === "video") {
+    if (group(job) === "active" && job.status !== "canceling") {
+      actions.append(button("Review cancellation…", () => reviewCancellation(job.id, false, panel.reload)));
+    }
+    if (group(job) !== "stopped" && !expired(job) && !["requested", "accepted", "canceling"].includes(job.status)) {
+      actions.append(button("Open Retrieve Video", () => panel.retrieve(job.id)));
+    }
+  } else if (job.status === "complete") {
+    actions.append(button("Download PNG", () => panel.request({ action: "download", seq: job.seq }, job.id)));
+  }
+  const remove = button("Remove…", () => panel.confirm([job.seq]));
+  remove.className = "remove";
+  actions.append(remove);
+  content.append(identifier, facts, actions);
+  return content;
+}
+
+function download(blob, id) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "topaz-" + id + ".png";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+function showHistory() {
+  if (document.querySelector("dialog.topaz-history[open]")) return;
+  const dialog = element("dialog", "", "topaz-history");
+  dialog.setAttribute("aria-labelledby", "topaz-history-title");
+  dialog.innerHTML = markup;
+  const find = selector => dialog.querySelector(selector);
+  const list = find(".jobs"), search = find("input"), kind = find(".kind"), status = find(".status");
+  const controller = new AbortController();
+  let jobs = [], limit = pageSize, busy = false;
+  const say = message => { find(".notice").textContent = message; };
+  const reload = () => request({ action: "list" });
+
+  function render() {
+    const opened = new Set([...list.querySelectorAll("details[open]")].map(row => row.dataset.seq));
+    const scroll = list.scrollTop;
+    const filtered = jobs.filter(job => matches(job, search.value, kind.value, status.value));
+    find(".count").textContent = filtered.length + " of " + jobs.length + (jobs.length === 1 ? " job" : " jobs");
+    list.replaceChildren();
+    if (!filtered.length) {
+      list.append(element("p", jobs.length ? "No matching jobs. Try another search or filter." :
+        "Image and video jobs will appear here when you run an upscale. Estimates are excluded."));
+    }
+    for (const job of filtered.slice(0, limit)) {
+      const row = element("details");
+      row.dataset.seq = String(job.seq);
+      row.append(summary(job));
+      row.ontoggle = () => {
+        if (row.open && !row.querySelector("section")) {
+          row.append(details(job, { say, request, reload, retrieve, confirm }));
+        }
+      };
+      row.open = opened.has(row.dataset.seq);
+      list.append(row);
+    }
+    if (filtered.length > limit) {
+      list.append(button("Show more", () => {
+        limit += pageSize;
+        render();
+        list.querySelectorAll("summary")[limit - pageSize]?.focus();
+      }));
+    }
+    list.scrollTop = scroll;
+    find(".clear").disabled = busy || !jobs.length;
+  }
+
+  function confirm(rows, all = false) {
+    const ask = find(".confirm");
+    const keep = button("Keep history", () => ask.close());
+    const remove = button(all ? "Clear history" : "Remove entry", () => {
+      ask.close();
+      return request({ action: "remove", rows });
+    });
+    remove.className = "danger";
+    const actions = element("div", "", "actions");
+    actions.append(keep, remove);
+    ask.replaceChildren(element("h3", all ? "Clear this job history?" : "Remove this job from history?"),
+      element("p", "This removes local records for this profile and key. Topaz jobs, saved files and the browser’s recent video list stay intact."), actions);
+    ask.showModal();
+    keep.focus();
+  }
+
+  async function retrieve(id) {
+    if (busy) return;
+    try {
+      if (await openVideo(window.comfyAPI.app.app, id) === false) throw new Error();
+      dialog.close();
+    } catch {
+      say("Couldn't open Retrieve Video. Copy the ID and paste it into a separate Retrieve Video workflow.");
+    }
+  }
+
+  async function request(body, id) {
+    if (busy || !dialog.open) return;
+    busy = true;
+    const action = body.action;
+    const focus = document.activeElement?.closest("details")?.dataset.seq;
+    const messages = { list: "Loading history…", refresh: "Checking with Topaz…", remove: "Removing entries…", download: "Downloading image…" };
+    say(messages[action]);
+    find("fieldset").disabled = true;
+    try {
+      const response = await window.comfyAPI.api.api.fetchApi("/topaz-api/history", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal,
+      });
+      if (response.ok && action === "download") {
+        if (response.headers.get("Content-Type") !== "image/png") throw new Error();
+        const blob = await response.blob();
+        if (dialog.open) download(blob, id);
+        say("Image sent to browser downloads.");
+        return;
+      }
+      const data = await response.json();
+      if (!dialog.open) return;
+      if (!response.ok) {
+        if (["disabled", "key"].includes(data.error)) { jobs = []; render(); }
+        say(Object.hasOwn(errors, data.error) ? errors[data.error] : errors.unavailable);
+        return;
+      }
+      if (!Array.isArray(data.jobs)) throw new Error();
+      jobs = data.jobs;
+      find(".retention").textContent = "Last known status for up to " + data.limit + " jobs over " + data.days + " days";
+      render();
+      say(action === "refresh" ? "Status updated." : action === "remove" ? "History updated." : "");
+    } catch {
+      if (dialog.open) say("Couldn't reach job history. Check the ComfyUI connection and reload.");
+    } finally {
+      find("fieldset").disabled = busy = false;
+      find(".clear").disabled = !jobs.length;
+      if (focus && dialog.open) {
+        const row = [...list.querySelectorAll("details")].find(r => r.dataset.seq === focus);
+        (row?.querySelector("summary") || search).focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function filter() {
+    limit = pageSize;
+    list.scrollTop = 0;
+    render();
+  }
+  kind.onchange = status.onchange = search.oninput = filter;
+  find(".close").onclick = () => dialog.close();
+  find(".reload").onclick = reload;
+  find(".clear").onclick = () => confirm(jobs.map(job => job.seq), true);
+  dialog.addEventListener("close", () => {
+    controller.abort();
+    dialog.remove();
+  }, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  return reload();
+}
+
+const markup = `
+  <style>
+    .topaz-history,.topaz-history .confirm {
+      position:fixed; inset:0; margin:auto; box-sizing:border-box; width:min(760px,95vw);
+      color:var(--input-text,#eee); background:var(--comfy-menu-bg,#222); padding:20px;
+      font:14px/1.45 system-ui; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+      border:1px solid var(--border-color,#555); border-radius:12px; box-shadow:0 16px 56px #0005 }
+    .topaz-history::backdrop,.topaz-history .confirm::backdrop { background:#0007 }
+    .topaz-history .confirm { width:min(410px,92vw) }
+    .topaz-history header,.topaz-history footer,.topaz-history .filters,.topaz-history .identifier,
+    .topaz-history .actions { display:flex; align-items:center; gap:8px }
+    .topaz-history h2,.topaz-history h3 { margin:0 auto 0 0; font:600 18px/1.4 system-ui }
+    .topaz-history :is(input,button,select) { padding:6px 10px; min-height:32px; min-width:0; font:inherit;
+      border-radius:6px; color:inherit; border:1px solid var(--border-color,#666); background:var(--comfy-input-bg,#333) }
+    .topaz-history :is(button,select,summary) { cursor:pointer }
+    .topaz-history :is(button:enabled,summary):hover { background:var(--comfy-input-bg-hover,#8883) }
+    .topaz-history :disabled { opacity:.65; cursor:default }
+    .topaz-history :focus-visible { outline:2px solid var(--p-primary-color,#65afff); outline-offset:-2px }
+    .topaz-history .close { font-size:22px; background:none; border:0; padding:0 6px }
+    .topaz-history fieldset { margin:0; padding:0; border:none; min-width:0 }
+    .topaz-history .filters { margin:16px 0 12px; flex-wrap:wrap }
+    .topaz-history input { flex:1 1 200px }
+    .topaz-history .jobs { max-height:52vh; overflow:auto; overscroll-behavior:contain; border-block:1px solid #8885 }
+    .topaz-history .jobs > p { margin:38px 10px; text-align:center }
+    .topaz-history .jobs > button { display:block; margin:12px auto }
+    .topaz-history details + details { border-top:1px solid #8884 }
+    .topaz-history summary { list-style:none; display:grid; align-items:center; gap:14px;
+      grid-template-columns:minmax(0,1.55fr) 1fr 1fr .85fr 14px; padding:12px 8px }
+    .topaz-history summary::-webkit-details-marker { display:none }
+    .topaz-history summary::after { content:""; width:7px; height:7px; border:solid currentColor;
+      border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); opacity:.8 }
+    .topaz-history [open]>summary::after { transform:rotate(45deg) }
+    .topaz-history small,.topaz-history dt,.topaz-history .retention,.topaz-history .count {
+      display:block; font-size:12px; opacity:.78 }
+    .topaz-history .cost { text-align:right }
+    .topaz-history .cost span { white-space:nowrap }
+    .topaz-history .state { display:flex; align-items:center; gap:7px; font-size:13px }
+    .topaz-history .state::before { content:""; width:7px; height:7px; flex:none; border-radius:50%; background:#df9952 }
+    .topaz-history .state.complete::before { background:#39b67f }
+    .topaz-history .state.active::before { background:#58a6ec }
+    .topaz-history details[open] { background:#8881 }
+    .topaz-history section { padding:0 10px 14px }
+    .topaz-history .identifier { flex-wrap:wrap; user-select:text; font-size:13px }
+    .topaz-history dl { display:grid; grid-template-columns:auto 1fr; gap:4px 16px; margin:12px 0 16px; align-items:baseline }
+    .topaz-history dd { margin:0; user-select:text; font-size:13px }
+    .topaz-history .actions { flex-wrap:wrap; font-size:13px }
+    .topaz-history .remove,.topaz-history .danger { margin-left:auto }
+    .topaz-history button.danger { color:#fff; background:#b32d34; border-color:#b32d34 }
+    .topaz-history button.danger:hover { background:#98242a }
+    .topaz-history footer { margin-top:14px; flex-wrap:wrap; font-size:13px }
+    .topaz-history footer span { margin-right:auto }
+    .topaz-history .notice:not(:empty),.topaz-history .retention { margin-top:8px; font-size:13px }
+    @media (max-width:620px) {
+      .topaz-history { padding:12px }
+      .topaz-history input { flex-basis:100% }
+      .topaz-history select { flex:1 }
+      .topaz-history summary { grid-template-columns:1.4fr 1fr 14px; gap:5px 8px }
+      .topaz-history summary::after { grid-area:1/3/3 }
+      .topaz-history .cost { text-align:left; font-size:13px }
+      .topaz-history .cost small { font-size:11px }
+      .topaz-history .jobs { max-height:42vh }
+    }
+  </style>
+  <header><h2 id="topaz-history-title">Topaz job history</h2><button type="button" class="close" aria-label="Close">×</button></header>
+  <div class="retention"></div>
+  <fieldset>
+    <div class="filters">
+      <input type="search" placeholder="Search model, ID, size or filename" aria-label="Search jobs" autofocus>
+      <select class="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
+      <select class="status" aria-label="Status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="stopped">Stopped or expired</option></select>
+    </div>
+    <div class="jobs"></div>
+    <footer>
+      <span class="count"></span>
+      <button type="button" class="clear" disabled>Clear history…</button>
+      <button type="button" class="reload">Reload list</button>
+    </footer>
+  </fieldset>
+  <div class="notice" role="status"></div>
+  <dialog class="confirm" aria-label="Confirm removal from history"></dialog>`;
+
+window.comfyAPI.app.app.registerExtension({
+  name: "TopazAPI.History",
+  commands: [{ id: command, label: "Topaz API: Job history", function: showHistory }],
+  menuCommands: [{ path: ["Help"], commands: [command] }],
+});

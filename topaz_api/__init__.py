@@ -4,9 +4,11 @@ from comfy_api.latest import ComfyExtension
 class TopazAPIExtension(ComfyExtension):
     async def on_load(self):
         from server import PromptServer
-        from . import video_cancel
+        from . import history, history_routes, video_cancel
         from .account import check_account
         from .video_preview import info, preview
+        history.install_profiles(PromptServer.instance)
+        PromptServer.instance.routes.post("/topaz-api/history")(history_routes.handle)
         PromptServer.instance.routes.post("/topaz-api/account/check")(check_account)
         PromptServer.instance.routes.post("/topaz-api/video/info")(info)
         PromptServer.instance.routes.post("/topaz-api/video/estimate")(preview)

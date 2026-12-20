@@ -8,7 +8,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import TopazAPIExtension, video, video_cancel, video_jobs
+from topaz_api import TopazAPIExtension, history, video, video_cancel, video_jobs
 
 RID = "6c74a4d0-d9fc-4969-8122-d4999c73217c"
 OTHER = "5c74a4d0-d9fc-4969-8122-d4999c73217c"
@@ -67,6 +67,8 @@ def test_preview_and_recheck_then_cancel_only_the_reviewed_job(monkeypatch, stat
     async def run():
         replies = [ESTIMATE, dict(ESTIMATE, progress=27), status]
         async with servers(monkeypatch, replies) as (client, calls):
+            entry = await history.record("host-key", "video", RID, "Proteus")
+            await entry.update("processing")
             target, other = video_jobs.cancellation_event(RID), video_jobs.cancellation_event(OTHER)
             review = await post(client, rid=" " + RID.upper() + " ")
             token = review.pop("confirmation")
@@ -77,6 +79,7 @@ def test_preview_and_recheck_then_cancel_only_the_reviewed_job(monkeypatch, stat
             assert await post(client, token + "x") == {"error": "expired"}
             assert calls == [GET]
             assert await post(client, token) == {"status": result}
+            assert history.entries(entry.scope)[0]["status"] == "canceling"
             assert target.is_set() and not other.is_set()
             assert await post(client, token) == {"error": "expired"}
             assert calls == [GET, GET, DELETE]

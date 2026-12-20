@@ -1,6 +1,5 @@
 """History actions use local row numbers. Only the server chooses a Topaz ID or URL."""
 import asyncio
-import re
 import sqlite3
 from io import BytesIO
 
@@ -42,7 +41,7 @@ async def _action(scope, key, row, download):
     entry = history.Job(scope, row["kind"], row["id"])
     if entry.kind == "video":
         url = f"{video.API}/{video_jobs.request_id(entry.id)}/status"
-    elif entry.kind == "image" and re.fullmatch(r"[A-Za-z0-9_-]+", entry.id):
+    elif entry.kind == "image" and image.valid_process_id(entry.id):
         url = f"{image.API}/status/{entry.id}"
     else:
         return _error("invalid")

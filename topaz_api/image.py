@@ -163,6 +163,21 @@ def _check_interrupt():
             "Stopped waiting for Topaz. Submitted images may still finish and be billed.")
 
 
+def valid_process_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]+", value) is not None
+
+
+@asynccontextmanager
+async def _sessions(key):
+    # Only the API session carries credentials. Storage URLs use a separate session.
+    headers = {"X-API-Key": key, "accept": "application/json"}
+    timeout = aiohttp.ClientTimeout(total=60, sock_connect=30)
+    transfer = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=600)
+    async with (aiohttp.ClientSession(headers=headers, timeout=timeout, trust_env=True) as api,
+                aiohttp.ClientSession(timeout=transfer, trust_env=True) as storage):
+        yield api, storage
+
+
 async def _submit(session, endpoint, fields, data):
     def form():
         _check_interrupt()
@@ -173,7 +188,7 @@ async def _submit(session, endpoint, fields, data):
                               retry_wait=lambda delay: _interruptible(asyncio.sleep(delay), _check_interrupt),
                               timeout=aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=600))
         pid = created.get("process_id") if isinstance(created, dict) else None
-        if not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+        if not valid_process_id(pid):
             raise ValueError("Missing or invalid process ID")
         return pid
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, RuntimeError) as exc:
@@ -204,16 +219,24 @@ class _StopJob(RuntimeError):
     pass
 
 
-async def _poll(session, process_id, progress, index, remaining=None, entry=None):
+async def _poll(session, process_id, progress, index, remaining=None, entry=None, *, recovering=False):
     while True:
         _check_interrupt()
         status = await _json(session, "GET", f"{API}/status/{process_id}", retry_get=True, required_field="status")
         state = status["status"].strip().lower()
-        if entry and entry.last != history.state(state):
+        if status.get("process_id", process_id) != process_id:
+            raise RuntimeError("Topaz returned a different image process ID.")
+        normalized = history.state(state)
+        terminal = ("failed", "canceled", "expired", "deleted")
+        if recovering and normalized not in ("pending", "queued", "processing", "complete", *terminal):
+            raise RuntimeError("Unrecognized image status.")
+        if entry and entry.last != normalized:
             await entry.observe(status)
-        if state in ("completed", "complete"):
+        if normalized == "complete":
             return status
-        if state in ("failed", "cancelled", "canceled", "error"):
+        if normalized in terminal:
+            if recovering:
+                raise _JobFailed(f"Topaz marked this job as {normalized}. There is no image to retrieve.")
             raise _JobFailed(f"Topaz image {process_id} {state}: {status.get('message') or 'see Topaz dashboard'}")
         cost = _credits(status)
         if remaining is not None and cost is not None and cost > remaining:
@@ -295,6 +318,17 @@ async def _download(api, storage, pid):
             await asyncio.sleep(2 ** attempt)
 
 
+def _add_image(output, pixels, index, batch):
+    # Keep the delivered pixels even if Topaz rounded the requested dimensions.
+    if output is None:
+        output = np.empty((batch, *pixels.shape), dtype=np.float32)
+    elif pixels.shape != output.shape[1:]:
+        raise RuntimeError(f"Cannot batch {pixels.shape[1]}×{pixels.shape[0]} with {output.shape[2]}×{output.shape[1]}. "
+                           "Retrieve images of different sizes separately.")
+    np.divide(pixels, 255, out=output[index], dtype=np.float32)
+    return output
+
+
 class TopazImageUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -354,17 +388,12 @@ class TopazImageUpscale(io.ComfyNode):
         crop = crop_to_fill and output_width > 0 and output_height > 0 and width * h != height * w
         endpoint, fields = request_fields(model, width, height, crop_to_fill=crop)
         key = api_key()
-        headers = {"X-API-Key": key, "accept": "application/json"}
-        timeout = aiohttp.ClientTimeout(total=60, sock_connect=30)
-        transfer = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=600)
         progress = comfy.utils.ProgressBar(batch * 100)
         ids, costs, warnings = [], [], []
         each = estimate // batch
         used = reused = 0
         output = None
-        # Only the API session carries credentials. Storage URLs use a separate session.
-        async with (aiohttp.ClientSession(headers=headers, timeout=timeout, trust_env=True) as api,
-                    aiohttp.ClientSession(timeout=transfer, trust_env=True) as storage):
+        async with _sessions(key) as (api, storage):
             for index, frame in enumerate(image):
                 try:
                     _check_interrupt()
@@ -390,21 +419,16 @@ class TopazImageUpscale(io.ComfyNode):
                         if cost is not None and cost != each:
                             warnings.append(f"WARNING Image {index + 1}: Topaz reported {cost} credits, expected {each}.")
                         pixels = await _interruptible(_download(api, storage, job.pid), _check_interrupt)
-                    # Preserve the delivered pixels even if Topaz rounded the requested dimensions.
                     oh, ow, _ = pixels.shape
                     await entry.update("complete", credits=cost, size=(ow, oh))
-                    if output is None:
-                        output = np.empty((batch, oh, ow, 3), dtype=np.float32)
-                        if (ow, oh) != (width, height):
-                            warnings.append(f"WARNING Requested {width}×{height}, received {ow}×{oh}.")
-                    elif pixels.shape != output.shape[1:]:
-                        raise RuntimeError(f"Cannot batch {ow}×{oh} with {output.shape[2]}×{output.shape[1]}.")
-                    np.divide(pixels, 255, out=output[index], dtype=np.float32)
+                    if index == 0 and (ow, oh) != (width, height):
+                        warnings.append(f"WARNING Requested {width}×{height}, received {ow}×{oh}.")
+                    output = _add_image(output, pixels, index, batch)
                     progress.update_absolute((index + 1) * 100)
                 except BaseException as exc:
                     detail = (f"Topaz image {index + 1}/{batch}. Process IDs: {', '.join(ids) or 'none confirmed'}. "
                               f"Completed: {len(costs)}. Reported credits: {_reported(costs)}. "
-                              "Check the dashboard before resubmitting. "
+                              "Use Retrieve Image with confirmed IDs. Check the dashboard before resubmitting. "
                               "Completed results are available from Topaz for 7 days.")
                     logging.warning("%s", detail)
                     if not isinstance(exc, Exception) or isinstance(exc, comfy.model_management.InterruptProcessingException):
@@ -423,4 +447,94 @@ class TopazImageUpscale(io.ComfyNode):
         return io.NodeOutput(torch.from_numpy(output), report, ui={"text": (report,)})
 
 
-NODES = [TopazImageUpscale]
+def _process_ids(value):
+    # Validate the entire list before any API call. Keep the order from the report or log.
+    ids = [part.strip() for part in re.split(r"[,\n]", value.strip())] if isinstance(value, str) else []
+    if not ids or not all(valid_process_id(pid) for pid in ids):
+        raise ValueError("Paste a Topaz image process ID from Job history, the report or the ComfyUI log. "
+                         "For a batch, use one ID per line or separate them with commas.")
+    return ids
+
+
+async def _retrieve(api, storage, pid, progress, index, entry):
+    stage = "check status"
+    try:
+        # _wait can cancel a submitted job on Stop or timeout. Recovery is read-only.
+        poll = _poll(api, pid, progress, index, entry=entry, recovering=True)
+        status = await asyncio.wait_for(_interruptible(poll, _check_interrupt), TIMEOUT_SECONDS)
+        stage = "download or decode the result"
+        pixels = await _interruptible(_download(api, storage, pid), _check_interrupt)
+        return pixels, _credits(status)
+    except (comfy.model_management.InterruptProcessingException, asyncio.CancelledError, _JobFailed):
+        raise
+    except TopazHTTPError as exc:
+        if exc.status in (404, 410):
+            raise RuntimeError("Image not found or expired. Check the process ID and Topaz account.") from None
+        hint = " Check the key and account." if exc.status in (401, 403) else ""
+        raise RuntimeError(f"Could not {stage} (HTTP {exc.status}).{hint}") from None
+    except asyncio.TimeoutError:
+        raise RuntimeError(f"Timed out trying to {stage}. Retry Retrieve Image with the same ID.") from None
+    except (aiohttp.ClientError, OSError, RuntimeError, ValueError, SyntaxError):
+        # Storage exceptions and API responses may contain a signed URL or other private fields.
+        raise RuntimeError(f"Could not {stage}. Check the job in Topaz or retry Retrieve Image.") from None
+
+
+class TopazRetrieveImage(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="TopazAPIRetrieveImage",
+            display_name="Topaz API: Retrieve Image (own key)",
+            category="Topaz API/Image",
+            search_aliases=["topaz", "recover", "resume", "download", "process ID"],
+            description="Wait for an existing Topaz image job and return its result. No new upload or paid job. "
+                        "Connect Preview Image or Save Image. Stop only ends the local wait.",
+            inputs=[
+                io.String.Input("process_id", default="", multiline=True,
+                                tooltip="Topaz image process ID from Job history, Image Upscale or the ComfyUI log. "
+                                        "For a same-size batch, paste one ID per line in the desired order."),
+            ],
+            outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report")],
+        )
+
+    @classmethod
+    async def execute(cls, process_id) -> io.NodeOutput:
+        import torch
+
+        ids = _process_ids(process_id)
+        key = api_key()
+        progress = comfy.utils.ProgressBar(len(ids) * 100)
+        output = None
+        positions = {}
+        costs = []
+        async with _sessions(key) as (api, storage):
+            for index, pid in enumerate(ids):
+                _check_interrupt()
+                # Repeated frames keep their position. Download and count each original job once.
+                if pid in positions:
+                    output[index] = output[positions[pid]]
+                    progress.update_absolute((index + 1) * 100)
+                    continue
+                entry = await history.record(key, "image", pid, new=False)
+                try:
+                    pixels, cost = await _retrieve(api, storage, pid, progress, index, entry)
+                    height, width, _ = pixels.shape
+                    await entry.update("complete", credits=cost, size=(width, height))
+                    output = _add_image(output, pixels, index, len(ids))
+                except MemoryError:
+                    raise RuntimeError("Not enough memory for this image batch. Retrieve fewer IDs at a time.") from None
+                except RuntimeError as exc:
+                    raise RuntimeError(f"Topaz image {index + 1}/{len(ids)}, process {pid}. {exc} "
+                                       "No new job submitted.") from None
+                positions[pid] = index
+                costs.append(cost)
+                progress.update_absolute((index + 1) * 100)
+
+        report = "\n".join([
+            f"Retrieved {len(ids)} {'image' if len(ids) == 1 else 'images'} at {width}×{height}. No new job submitted.",
+            f"Original Topaz credits: {_reported(costs)}", *ids,
+        ])
+        return io.NodeOutput(torch.from_numpy(output), report, ui={"text": (report,)})
+
+
+NODES = [TopazImageUpscale, TopazRetrieveImage]

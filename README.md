@@ -1,7 +1,7 @@
 <h1 id="top" align="center">
   <picture>
     <source media="(max-width: 540px)" srcset="docs/images/banner-mobile.png">
-    <img src="docs/images/banner.png" alt="Topaz API for ComfyUI — Image and video upscaling with your own API key and Topaz credits" width="100%">
+    <img src="docs/images/banner-readme.png" alt="Topaz API for ComfyUI — Image and video upscaling with your own API key and Topaz credits" width="100%">
   </picture>
 </h1>
 

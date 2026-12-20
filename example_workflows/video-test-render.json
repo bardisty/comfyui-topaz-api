@@ -1,0 +1,107 @@
+{
+  "id": "feef7d13-ea8e-438a-a32e-4b68d97c78b7",
+  "revision": 0,
+  "last_node_id": 3,
+  "last_link_id": 1,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadVideo",
+      "pos": [50, 170],
+      "size": [300, 325],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {"name": "VIDEO", "type": "VIDEO", "links": [1]}
+      ],
+      "properties": {
+        "Node name for S&R": "LoadVideo"
+      },
+      "widgets_values": ["select-your-video.mp4", "image"],
+      "widgets_values_named": {
+        "file": "select-your-video.mp4",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "TopazAPIVideoUpscale",
+      "pos": [440, 170],
+      "size": [430, 482],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [
+        {"name": "video", "type": "VIDEO", "link": 1}
+      ],
+      "outputs": [
+        {"name": "video", "type": "VIDEO", "links": null},
+        {"name": "report", "type": "STRING", "links": null},
+        {"name": "metadata", "type": "STRING", "links": null}
+      ],
+      "properties": {
+        "Node name for S&R": "TopazAPIVideoUpscale",
+        "cnr_id": "topaz-api"
+      },
+      "widgets_values": ["Proteus", "Auto", 0, 0, 0, 0, 0, 0, 0, 0, 0, "2x source", "off", "H265 10-bit", "Low", "video/topaz", 10, 5, true, 0, 0, "Copy", 0, "Test clip", 2, 3],
+      "widgets_values_named": {
+        "model": "Proteus",
+        "model.parameters": "Auto",
+        "model.details": 0,
+        "model.compression": 0,
+        "model.noise": 0,
+        "model.halo": 0,
+        "model.preblur": 0,
+        "model.sharpen": 0,
+        "model.recover_original_detail": 0,
+        "model.grain": 0,
+        "model.grain_size": 0,
+        "resolution": "2x source",
+        "interpolation": "off",
+        "encoder": "H265 10-bit",
+        "compression": "Low",
+        "filename_prefix": "video/topaz",
+        "upload_crf": 10,
+        "max_credits": 5,
+        "estimate_only": true,
+        "output_width": 0,
+        "output_height": 0,
+        "audio": "Copy",
+        "render_version": 0,
+        "render_range": "Test clip",
+        "render_range.start_seconds": 2,
+        "render_range.duration_seconds": 3
+      }
+    },
+    {
+      "id": 3,
+      "type": "Note",
+      "pos": [50, 575],
+      "size": [300, 215],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [],
+      "title": "Try three seconds first",
+      "properties": {},
+      "widgets_values": ["Choose a video at least 5 seconds long. Check that render_range is Test clip and estimate_only is on. Update the pack if either is missing. Run for a quote from 2 to 5 seconds. To pay for the clip, set max_credits and turn estimate_only off. Turn it back on before selecting Full video."],
+      "color": "#432",
+      "bgcolor": "#653"
+    }
+  ],
+  "links": [
+    [1, 1, 0, 2, 0, "VIDEO"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.9,
+      "offset": [230, -40]
+    }
+  },
+  "version": 0.4
+}

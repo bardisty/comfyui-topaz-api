@@ -12,7 +12,7 @@ import comfy.model_management
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from . import duplicates, history, metadata, video_audio, video_jobs, video_upload
+from . import duplicates, history, metadata, video_audio, video_clips, video_jobs, video_upload
 from .account import credit_balance
 from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key
 from .dimensions import OutputSizeError, custom_size, size_inputs
@@ -299,12 +299,13 @@ def check_frames(model_id, frames, prompted):
                              % (" with a prompt" if prompted else "", limit, frames))
 
 
-def video_info(video, model, interpolation):
+def video_info(video, model, interpolation, clip=None):
     filters = build_filters(model, interpolation)
     if not filters:
         raise ValueError("Nothing to do: choose a model or turn on interpolation.")
     w, h = video.get_dimensions()
-    fps, frames = float(video.get_frame_rate()), video.get_frame_count()
+    fps = float(video.get_frame_rate())
+    frames = clip.frames(video.get_duration(), fps) if clip else video.get_frame_count()
     if not math.isfinite(fps) or min(w, h, fps, frames) <= 0:
         raise ValueError("Cannot read the video's dimensions, frame rate or frame count.")
     check_frames(filters[0]["model"], frames, "prompt" in filters[0])
@@ -455,11 +456,12 @@ class TopazVideoUpscale(io.ComfyNode):
         return io.Schema(
             node_id="TopazAPIVideoUpscale",
             display_name="Topaz API: Video Upscale (own key)",
-            search_aliases=["topaz", "upscale", "super resolution", "starlight", "astra", "proteus", "iris", "gaia",
-                            "restore faces", "frame interpolation", "slow motion", "remove audio", "mute"],
+            search_aliases=["topaz", "upscale", "test render", "test clip", "super resolution", "starlight", "astra",
+                            "proteus", "iris", "gaia", "restore faces", "frame interpolation", "slow motion", "remove audio", "mute"],
             category="Topaz API/Video",
             description="Enhance or interpolate video in Topaz's cloud. Connect Load Video for a local preview "
-                        "of input and output dimensions and timing. Use Estimate credits for a connected MP4, "
+                        "of input and output dimensions and timing. Choose Test clip to render a short section. "
+                        "Use Estimate credits for a full MP4, "
                         "or enable estimate_only to get a quote for any VIDEO input. Matching jobs are reused. "
                         "Choose a new render_version for another paid render. Paid runs check max_credits "
                         "before upload and save Topaz's file without re-encoding it. The key comes from "
@@ -484,7 +486,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 io.String.Input("filename_prefix", default="video/topaz",
                                 tooltip="Path under ComfyUI's output folder; a counter and the extension are added."),
                 io.Int.Input("upload_crf", default=10, min=0, max=30, advanced=True,
-                             tooltip="H.264 quality of the upload when the input video is not already an mp4 file "
+                             tooltip="H.264 quality when encoding test clips, edited videos or non-MP4 inputs "
                                      "(lower is better; 10 is visually lossless)."),
                 io.Int.Input("max_credits", default=0, min=0, max=1_000_000, optional=True,
                              tooltip="Stop before reserving credits or uploading if the upper estimate exceeds this "
@@ -498,11 +500,13 @@ class TopazVideoUpscale(io.ComfyNode):
                                        "Remove strips audio locally before upload. For slow motion, check sync "
                                        "or add retimed audio afterwards."),
                 duplicates.version_input(),
+                video_clips.range_input(),
             ],
             outputs=[io.Video.Output(display_name="video"),
                      io.String.Output(display_name="report", tooltip="The node's report as text (it also shows on the node after a run)."),
                      metadata.socket()],
-            is_output_node=True,
+            # Otherwise ComfyUI drops unknown DynamicCombo values before we can reject an invalid test range.
+            accept_all_inputs=True, is_output_node=True,
         )
 
     @classmethod
@@ -513,23 +517,32 @@ class TopazVideoUpscale(io.ComfyNode):
     @classmethod
     async def execute(cls, video: Input.Video, model, resolution, interpolation, encoder, compression, filename_prefix,
                       upload_crf=10, max_credits=0, estimate_only=False, output_width=0, output_height=0,
-                      audio="Copy", render_version=0) -> io.NodeOutput:
+                      audio="Copy", render_version=0, **range_inputs) -> io.NodeOutput:
         started = time.monotonic()
         duplicates.check_version(render_version)
         check_limit(max_credits)
         video_audio.fields(audio)
         if type(estimate_only) is not bool:
             raise ValueError("estimate_only must be a boolean.")
-        (src_w, src_h, fps, frames), filters = video_info(video, model, interpolation)
+        clip = video_clips.selection(range_inputs)
+        (src_w, src_h, fps, frames), filters = video_info(video, model, interpolation, clip)
         # Fail before converting a generated clip to a potentially large temporary MP4.
         output_size(src_w, src_h, filters[0]["model"], resolution, ENCODERS[encoder][0], output_width, output_height)
         key = api_key()
 
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                          ignore_cleanup_errors=True) as workdir:
-            src_path = cls._upload_file(video, workdir, upload_crf)
+            if clip:
+                src_path = await asyncio.to_thread(video_clips.encode, video, clip, workdir, upload_crf)
+            else:
+                src_path = cls._upload_file(video, workdir, upload_crf)
             if audio == "Remove":
                 src_path = await video_audio.remove(src_path, workdir)
+            if clip:
+                src_w, src_h, fps, frames = video_clips.inspect(src_path, clip, fps)
+                check_frames(filters[0]["model"], frames, "prompt" in filters[0])
+                if _interrupted():
+                    raise comfy.model_management.InterruptProcessingException("Stopped after preparing the test clip.")
             original = os.stat(src_path)
             body, (out_w, out_h, out_fps, _) = build_request(
                 (src_w, src_h, fps, frames, original.st_size), filters, resolution, encoder, compression,
@@ -539,14 +552,21 @@ class TopazVideoUpscale(io.ComfyNode):
             if interpolation["interpolation"] != "off":
                 names.append(interpolation["interpolation"])
             plan = metadata.video_plan(body, " + ".join(names), source_audio, *requested_timing(body))
+            if clip:
+                plan["settings"]["test_clip"] = dict(start_seconds=clip.start, duration_seconds=clip.duration)
+                clip_label = f"Test clip: {clip.start:.9g} s to {clip.start + clip.duration:.9g} s of the input"
+                filename_prefix += "_test"
             async with _api_session(key) as s:
                 if estimate_only:
                     from comfy_execution.graph import ExecutionBlocker
                     report, cost = await estimate_report(s, body, max_credits, include_input=True, source_audio=source_audio)
+                    if clip:
+                        report = f"{clip_label}\n{report}"
                     data = metadata.document("video", "estimate", started, **plan, items=[], output=None, estimate=cost)
                     return io.NodeOutput(ExecutionBlocker(None), report, data, ui={"text": (report,)})
 
                 details = [
+                    *([clip_label] if clip else []),
                     " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
                     "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
                         src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
@@ -634,9 +654,11 @@ class TopazVideoUpscale(io.ComfyNode):
 
     @staticmethod
     def _upload_file(video, workdir, crf):
-        src = video.get_stream_source() if isinstance(video, InputImpl.VideoFromFile) else None
-        if isinstance(src, str) and src.lower().endswith(".mp4") and os.path.isfile(src):
-            return src
+        if (isinstance(video, InputImpl.VideoFromFile) and not any(video.get_active_trim_window())
+                and video.get_active_crop_rect() is None):
+            src = video.get_stream_source()
+            if isinstance(src, str) and src.lower().endswith(".mp4") and os.path.isfile(src):
+                return src
         path = os.path.join(workdir, "source.mp4")
         video.save_to(path, format=Types.VideoContainer.MP4, codec=Types.VideoCodec.H264, crf=crf)
         return path

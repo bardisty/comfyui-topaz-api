@@ -127,6 +127,24 @@ def test_local_warnings(changes, message):
         video_preview._expected(source, SETTINGS | changes)
 
 
+def test_clip_projection_uses_sample_for_astra_limits_and_slow_motion():
+    source = video_preview._metadata(stream(frames=2400), None)
+    selection = dict(render_range="Test clip", start_seconds=97, duration_seconds=3)
+    settings = dict(SETTINGS, model="Astra 2 (creative)", prompted=True, interpolation="Apollo",
+                    fps=48, slowmo=2, render_range=selection)
+    output = video_preview._expected(source, settings)
+    assert source["duration"] == 100 and source["frames"] == 2400
+    assert output["duration"] == 6 and output["frames"] == 288
+    selection["start_seconds"] = 98
+    with pytest.raises(ValueError, match="within the 100 s input"):
+        video_preview._expected(source, settings)
+    selection.update(start_seconds=0, duration_seconds=20)
+    with pytest.raises(ValueError, match="450 frames"):
+        video_preview._expected(source, settings)
+    with pytest.raises(ValueError, match="timing"):
+        video_preview._expected(dict(source, fps=None), settings)
+
+
 def test_oversized_video_does_not_recommend_an_encoder_that_cannot_handle_it():
     source = video_preview._metadata(stream(width=4500, height=3000), None)
     with pytest.raises(ValueError, match="Reduce the output size"):

@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,7 +13,8 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import TopazAPIExtension, account, duplicates, history, video, video_audio, video_jobs, video_preview
+from topaz_api import (TopazAPIExtension, account, duplicates, history, metadata, video, video_audio,
+                       video_clips, video_jobs, video_preview)
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
 
@@ -23,6 +25,15 @@ class Clip:
 
     def get_stream_source(self):
         return self.path
+
+    def get_active_trim_window(self):
+        return 0, 0
+
+    def get_active_crop_rect(self):
+        return None
+
+    def get_duration(self):
+        return self.get_frame_count() / self.get_frame_rate()
 
     def get_dimensions(self):
         return 1280, 720
@@ -241,6 +252,180 @@ def test_delivered_timing_and_audio_are_read_from_the_saved_video(sound_clip):
     info = video_jobs.media_info(str(sound_clip))
     assert info["fps"] == 24 and info["frames"] == 6 and info["duration_seconds"] == pytest.approx(.25)
     assert info["audio_codecs"] == ("AAC", "AAC")
+
+
+def test_video_sample_example_starts_with_a_capped_quote():
+    file = Path(__file__).resolve().parents[1] / "example_workflows/video-test-render.json"
+    workflow = json.loads(file.read_text(encoding="utf-8"))
+    node, = [n for n in workflow["nodes"] if n["type"] == "TopazAPIVideoUpscale"]
+    settings = node["widgets_values_named"]
+    assert settings["estimate_only"] is True and settings["max_credits"] > 0
+    assert node["widgets_values"] == list(settings.values())
+    assert node["widgets_values"][-3:] == ["Test clip", 2, 3]
+
+
+def test_generated_clip_slices_frames_and_sound_before_encoding(setup, monkeypatch):
+    @dataclass
+    class Parts:
+        images: np.ndarray
+        alpha: np.ndarray
+        audio: dict
+        frame_rate: int
+
+    class Components:
+        def __init__(self, parts, **options):
+            self.parts, self.options = parts, options
+
+        def get_components(self):
+            return self.parts
+
+        def get_bit_depth(self):
+            return 10
+
+        def get_color_space(self):
+            return "sRGB"
+
+        def get_chroma_subsampling(self):
+            return "4:2:0"
+
+    monkeypatch.setattr(video.InputImpl, "VideoFromComponents", Components, raising=False)
+    audio = dict(sample_rate=48000, waveform=np.arange(48000).reshape(1, 1, -1))
+    source = Components(Parts(np.arange(30), np.arange(30), audio, 30))
+    trimmed = video_clips._trim(source, video_clips.Clip(.1, .2))
+    assert trimmed.parts.images.tolist() == trimmed.parts.alpha.tolist() == list(range(3, 9))
+    np.testing.assert_array_equal(trimmed.parts.audio["waveform"], audio["waveform"][..., 4800:14400])
+    assert trimmed.options == dict(bit_depth=10, color_space="sRGB", chroma_subsampling="4:2:0")
+    assert source.parts.images.size == 30 and audio["waveform"].size == 48000
+
+
+@pytest.mark.parametrize("audio", ["Copy", "Remove"])
+def test_clip_prices_and_uploads_only_the_prepared_segment(render, sound_clip, tmp_path, monkeypatch, audio):
+    # ComfyUI's save_to writes the fixture (six frames, 24 fps) for this selection.
+    source = tmp_path / "long.mp4"
+    source.write_bytes(b"private original")
+    saves, uploads, prefixes = [], [], []
+
+    class File(Clip):
+        def __init__(self, path, **trim):
+            super().__init__(path)
+            self.trim = trim
+
+        def get_active_trim_window(self):
+            return 10, 30
+
+        def get_active_crop_rect(self):
+            return 8, 12, 64, 48
+
+        def get_frame_count(self):
+            return 720
+
+        def save_to(self, path, **kwargs):
+            saves.append((self.trim, kwargs["crf"]))
+            Path(path).write_bytes(sound_clip.read_bytes())
+
+    async def storage(session, url, source, offset, length, progress):
+        uploads.append(source.read(length))
+        return 200, "etag"
+
+    def save(prefix, *args):
+        prefixes.append(prefix)
+        return str(tmp_path), "test", 1, "", ""
+
+    monkeypatch.setattr(video.InputImpl, "VideoFromFile", File)
+    monkeypatch.setattr(video.folder_paths, "get_save_image_path", save)
+    video.video_upload._put.side_effect = storage
+    settings = dict(render, video=File(str(source)), audio=audio, upload_crf=8,
+                    model=dict(model="Astra 2 (creative)", prompt="private text", creativity=0.1, sharp=0.2),
+                    render_range=dict(render_range="Test clip", start_seconds=2, duration_seconds=.25))
+    with pytest.raises(ValueError, match="450 frames"):
+        run(dict(settings, render_range={"render_range": "Full video"}))
+    with pytest.raises(ValueError, match="estimate_only"):
+        video_preview.preview_request(dict(settings, file=source.name, max_credits=4))
+    blocked, report, raw, _ = run(settings, estimate_only=True)
+    assert blocked == "blocked" and "Test clip: 2 s to 2.25 s" in report and "6 frames" in report
+    assert metadata.extract(raw, "Test clip start (seconds)", 0) == 2
+    assert metadata.extract(raw, "Test clip duration (seconds)", 0) == .25
+    assert json.loads(raw)["input"]["frames"] == 6 and "private" not in raw
+    assert not history.entries(history.owner("local-test-key", "default"))
+    with pytest.raises(ValueError, match="max_credits"):
+        run(settings, max_credits=3)
+    assert not uploads and all(c.args[1] != "PATCH" for c in video._json.await_args_list)
+    _, report, paid, _ = run(settings, max_credits=4)
+    assert "Test clip: 2 s to 2.25 s" in report and prefixes == ["video/topaz_test"]
+    assert json.loads(paid)["settings"]["test_clip"] == {"start_seconds": 2, "duration_seconds": .25}
+    assert "Reused" in run(settings)[1]
+    assert len(uploads) == 1 and source.read_bytes() == b"private original"
+    assert saves == [(dict(start_time=12, duration=.25, crop=(8, 12, 64, 48)), 8)] * 4
+    with av.open(io.BytesIO(uploads[0])) as media:
+        assert len(media.streams.audio) == (2 if audio == "Copy" else 0)
+    quotes = [call.kwargs["json"] for call in video._json.await_args_list if call.args[1] == "POST"]
+    assert len(quotes) == 3 and quotes[0] == quotes[1] == quotes[2]
+    assert quotes[0]["source"] == dict(frameCount=6, frameRate=24, container="mp4", duration=1,
+                                       size=len(uploads[0]), resolution=dict(width=64, height=48))
+    assert "test_clip" not in quotes[0] and "render_range" not in quotes[0]
+    assert not list(tmp_path.glob("topaz_*"))
+
+
+@pytest.mark.parametrize("value", [
+    None, {}, "Full video", {"render_range": "other"}, {"render_range": "Test clip"},
+    dict(render_range="Full video", duration_seconds=2),
+    *(dict(render_range="Test clip", start_seconds=start, duration_seconds=duration)
+      for start, duration in [(-1, 2), (True, 2), (0, False), (1, 0), (0, 61), (0, .01), (5, 1), (4, 2),
+                              (float("inf"), 3), (0, float("nan")), ("2", 2)]),
+])
+def test_invalid_clip_never_defaults_to_full_or_contacts_topaz(setup, value):
+    with pytest.raises(ValueError):
+        run(setup, render_range=value)
+    video._json.assert_not_awaited()
+
+
+@pytest.mark.parametrize("field", ["render_range.start_seconds", "render_range.duration_seconds", "duration_seconds"])
+def test_orphan_clip_fields_never_trigger_a_full_render(setup, field):
+    video.TopazVideoUpscale.define_schema()
+    assert video.io.Schema.call_args.kwargs["accept_all_inputs"] is True
+    with pytest.raises(ValueError, match="under render_range"):
+        run(setup, **{field: 3})
+    video._json.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure", ["encode", "unreadable", "unchanged", "too long", "too short"])
+def test_failed_clip_never_falls_back_to_original_mp4(setup, sound_clip, monkeypatch, failure):
+    def trim(video, clip):
+        if failure == "encode":
+            raise RuntimeError("private path")
+        if failure == "unreadable":
+            return Clip()
+        if failure == "unchanged":
+            return video
+        return SimpleNamespace(save_to=lambda path, **kw: Path(path).write_bytes(sound_clip.read_bytes()))
+
+    monkeypatch.setattr(video_clips, "_trim", trim)
+    choice = dict(render_range="Test clip", start_seconds=0, duration_seconds=.1 if failure == "too long" else 1)
+    with pytest.raises(RuntimeError, match="No video uploaded") as error:
+        run(dict(setup, video=Clip(str(sound_clip))), render_range=choice)
+    assert "private" not in str(error.value)
+    video._json.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
+
+
+def test_stopping_during_clip_preparation_skips_quote(setup, sound_clip, monkeypatch):
+    monkeypatch.setattr(video_clips, "_trim", lambda *a: SimpleNamespace(
+        save_to=lambda path, **kw: Path(path).write_bytes(sound_clip.read_bytes())))
+    monkeypatch.setattr(video, "_interrupted", lambda: True)
+    with pytest.raises(video.comfy.model_management.InterruptProcessingException):
+        run(setup, render_range=dict(render_range="Test clip", start_seconds=1, duration_seconds=.25),
+            estimate_only=True)
+    video._json.assert_not_awaited()
+    assert not list(sound_clip.parent.glob("topaz_*"))
+
+
+@pytest.mark.parametrize("window,crop", [((1, 0), None), ((0, 3), None), ((0, 0), (0, 0, 640, 360))])
+def test_upstream_edits_disable_direct_mp4_upload(render, sound_clip, window, crop):
+    video_input = Clip(str(sound_clip))
+    video_input.get_active_trim_window = lambda: window
+    video_input.get_active_crop_rect = lambda: crop
+    run(dict(render, video=video_input), estimate_only=True)
+    assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
 
 
 def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, tmp_path, sound_clip, monkeypatch):

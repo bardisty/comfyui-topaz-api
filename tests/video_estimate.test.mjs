@@ -192,6 +192,44 @@ test("runtime inputs, uploads and non-MP4s need queued estimate_only", () => {
   }
 });
 
+test("test clips clear full quotes and use local timing until queued with estimate_only", async () => {
+  const { node } = graph();
+  const range = { name: "render_range", value: "Full video" };
+  node.widgets.push(range);
+  const box = new Box();
+  box.init(node);
+  let quotes = 0;
+  api.fetchApi = async path => {
+    if (path.endsWith("/info")) return reply({ ...details, source: { ...details.source, size: 101e9 } });
+    quotes++;
+    return reply({ report: "Topaz estimate: 8 credits" });
+  };
+  await box.request();
+  assert.match(box.message.textContent, /8 credits/);
+  range.value = "Test clip";
+  node.widgets.push({ name: "render_range.start_seconds", value: 2 }, { name: "render_range.duration_seconds", value: 3 });
+  await box.request();
+  assert.equal(quotes, 1);
+  assert.ok(box.button.disabled);
+  assert.doesNotMatch(box.message.textContent, /8 credits/);
+  assert.match(box.message.textContent, /estimate_only.*clip/);
+  assert.deepEqual(infoData(node).settings.render_range, { render_range: "Test clip", start_seconds: 2, duration_seconds: 3 });
+  await box.info.refresh();
+  assert.equal(box.info.warning.textContent, "");
+  node.inputs.push({ name: "render_range.start_seconds", link: 0 });
+  assert.deepEqual(infoData(node), { file: "clip.MP4" });
+  node.widgets.splice(-2);
+  node.inputs.at(-1).name = "render_range";
+  assert.equal(previewData(node), null);
+  node.inputs.pop();
+  range.value = "unknown";
+  assert.equal(previewData(node), null);
+  range.value = "Full video";
+  box.refresh();
+  assert.equal(box.button.disabled, false);
+  assert.equal(quotes, 1);
+});
+
 test("custom dimensions reach both previews, edits clear quotes and links defer to execution", async () => {
   const { node } = graph();
   const width = { name: "output_width", value: 1920 };

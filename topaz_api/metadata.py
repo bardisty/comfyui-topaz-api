@@ -80,6 +80,8 @@ FIELDS = {
     "Output fps": "output.fps",
     "Output frames": "output.frames",
     "Output duration (seconds)": "output.duration_seconds",
+    "Test clip start (seconds)": "settings.test_clip.start_seconds",
+    "Test clip duration (seconds)": "settings.test_clip.duration_seconds",
     "Output audio codecs": "output.audio_codecs",
     "Output channels": "output.channels",
     "Item model": "item.model",

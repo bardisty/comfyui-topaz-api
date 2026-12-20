@@ -142,7 +142,7 @@ New nodes and older workflows default to `estimate_only` **off**. A paid run che
 > [!IMPORTANT]
 > **When `estimate_only` is off, running the node can spend Topaz credits.** ComfyUI's Stop leaves a processing job running at Topaz. Use [Review cancellation](#canceling-a-video-job) to stop it there. If you don't see the estimate controls, update the pack before trying the examples.
 
-[Load the Proteus workflow](example_workflows/video-proteus.json) or follow the steps below. [Compare video costs](#video-upscale) before choosing a model.
+[Load the Proteus workflow](example_workflows/video-proteus.json) or follow the steps below. For a long video, [try a few seconds first](#video-test-renders). [Compare video costs](#video-upscale) before choosing a model.
 
 ![Load Video connected to Topaz API Video Upscale in ComfyUI. Proteus is set to Auto, resolution to 2x source, and audio to Copy. Estimate only is on.](docs/images/video-workflow.png)
 
@@ -154,6 +154,21 @@ New nodes and older workflows default to `estimate_only` **off**. A paid run che
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
 **If the run stops, keep the request ID.** Video Upscale shows it on the node and logs it before accepting the job. Once Topaz starts processing, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
+
+### Video test renders
+
+Use **Test clip** to check a difficult shot before paying for the whole video. Pick a moment with motion, faces or fine detail. **Rendering the clip costs Topaz credits.** You can get a quote first without uploading any video.
+
+1. Open the [test render workflow](example_workflows/video-test-render.json) and choose a video at least five seconds long. Check that `render_range` is **Test clip** and `estimate_only` is **on**. If either control is missing, update the pack first.
+2. Run the workflow. The example starts at **2 seconds** and takes **3 seconds** of footage. ComfyUI prepares that section locally and asks Topaz for a quote. **Estimate credits** is disabled because the clip needs to be encoded first.
+3. For a paid test, set `max_credits`, turn **`estimate_only` off** and run again. Preview the result on the node or look for `topaz_test_00001_.mp4` in the video output folder.
+4. **Turn `estimate_only` back on before switching to Full video.** Get a new quote and check your limit. The full render is a separate job.
+
+<img src="docs/images/video-test-render.png" width="430" alt="Test clip starts at 2 seconds and lasts 3 seconds. Video info shows 192 source frames and 72 expected frames at 24 fps. Estimate only is on.">
+
+`start_seconds` counts from the start of the connected video, including any upstream trim. Set `duration_seconds` to **0.1–60 seconds**. The range must fit inside the input and include at least one frame. If the node can't prepare or verify the clip, it stops before requesting a quote or uploading anything.
+
+**Source** shows the whole file. **Expected** shows the test output, including interpolation and slow motion. Frame boundaries can affect the exact duration. The report shows the selected range, and the quote uses the prepared MP4. ComfyUI can re-encode audio during trimming. Choose [Remove](#video-audio) to keep audio off the upload.
 
 ### Video info
 
@@ -185,7 +200,7 @@ Use the `audio` menu on **Video Upscale**. A clip without an audio track stays s
 
 | Action | What happens |
 | --- | --- |
-| **Estimate credits** | Requests a quote for an MP4 connected directly from **Load Video**. Uses the original file size even with **Remove** selected. No workflow runs. Changing the file or settings clears the quote. |
+| **Estimate credits** | Requests a **Full video** quote for an MP4 connected directly from **Load Video**. Uses the original file size even with **Remove** selected. No workflow runs. Changing the file or settings clears the quote. |
 | **Run** with `estimate_only` on | Uses the actual `VIDEO` input, connected settings and exact upload size after any conversion or audio removal. Returns the estimate through `report` and skips nodes that need this node's video output. Upstream and independent nodes can still run and incur costs. |
 | **Run** with `estimate_only` off | Checks for a [matching job](#duplicate-job-protection). For a new job, requests a fresh estimate and checks `max_credits` before accepting. This is the default for new nodes and existing workflows. |
 
@@ -208,6 +223,7 @@ Both upscale nodes and both retrieval nodes return `metadata` as JSON alongside 
 | The size Topaz delivered | **Output width** or **Output height** | `integer`. Use **Requested width** or **Requested height** for estimates. |
 | The saved video name | **Output filename** | `text`. The directory is omitted. |
 | Video timing | **Output fps** or **Output duration (seconds)** | `number`. **Elapsed seconds** measures this node run, including local work and transfers. |
+| Selected test range | **Test clip start (seconds)** or **Test clip duration (seconds)** | `number`. Available on Video Upscale estimates and renders in **Test clip** mode. |
 | A batch charge | **Reported credits** | `integer`. Counts each original image job once, including reused jobs. Use **Item reported credits** for one image. |
 
 The `text` output works for every available field. `integer` accepts integers and `number` accepts numeric values. Missing or incompatible values skip the connected branch. `available` is false for missing data and true for a real zero. Video credits are estimates. A batch with an unknown charge has no reported total.
@@ -254,6 +270,7 @@ Find the [example workflows](example_workflows/) in ComfyUI's [Workflow Template
 | Video workflow | Use it for | Starting settings |
 | --- | --- | --- |
 | [Proteus](example_workflows/video-proteus.json) | Clean up and enlarge a clip | **Auto**, **2x source**. Choose **source size** for cleanup alone. |
+| [Test render](example_workflows/video-test-render.json) | [Try a short section](#video-test-renders) | Quote seconds 2 through 5 with **Test clip** and `estimate_only` **on**. |
 | [Extract Metadata](example_workflows/video-metadata.json) | Send the upper credit estimate to Preview Any | Keep `estimate_only` **on** and run the workflow. |
 | [Starlight 2.7](example_workflows/video-starlight.json) | Restore AI footage at 4K | **4K (2160p)**, `sharpness` **4**. Lower it for a softer result. |
 | [Interpolation only](example_workflows/video-interpolation.json) | Convert 24 fps to 60 fps at the original size | **None (interpolation only)**, **Chronos**, `fps` **60**, `slowmo` **1**. |
@@ -359,7 +376,8 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 | `audio` | [Copy, convert or remove audio](#video-audio). Choose **Remove** to strip audio before upload. |
 | `compression` | Low, Mid, or High for MP4 output. Low gives the largest file and best quality. This is separate from the Precision slider that repairs compression artifacts. |
 | `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. |
-| `upload_crf` | Advanced. For inputs other than MP4 files, the node creates an H.264 MP4 at this quality. Lower values preserve more detail. The default is 10. Audio removal does not re-encode the video track. |
+| `render_range` | **Full video** (default) processes the connected input. **Test clip** shows `start_seconds` and `duration_seconds` and adds `_test` to the filename prefix. |
+| `upload_crf` | Advanced. H.264 quality for test clips, trimmed or cropped sources, generated videos and other conversions to MP4. Lower values preserve more detail. The default is 10. Audio removal does not re-encode the video track. |
 | `render_version` | Advanced. Leave at **0** to [reuse matching jobs](#duplicate-job-protection). Choose an unused number for another paid render. |
 
 ## Costs and limits
@@ -507,7 +525,7 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | I see an estimate but the job fails | The image estimate runs locally. Use [Check API key & balance](#check-your-key-and-balance) to verify the key and compare the estimate with available credits. |
 | The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered, or run with [`estimate_only` on](#image-credit-estimates) to check the actual batch. |
 | I got an image estimate but no image | With `estimate_only` on, the node only returns the estimate. Turn it off for a paid run and connect **Save Image** or **Preview Image**. |
-| **Estimate credits** is disabled | Connect an MP4 directly from **Load Video** and let the file finish loading. For other inputs or connected settings, turn on `estimate_only` and run. |
+| **Estimate credits** is disabled | For [test clips](#video-test-renders), connected settings or other formats, turn on `estimate_only` and run. The button works for a full MP4 connected directly from **Load Video** once it finishes loading. |
 | I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |
 | Retrieve Image can't find a result | Use the Topaz image process ID and the original account. Check whether the job failed, was canceled or expired. For a batch, try the other IDs separately. |
 | Retrieve Video can't find my request | Check that it's a Topaz video request ID and that the configured key belongs to the original account. Check Topaz for unfinished uploads, failed jobs or expired files. |

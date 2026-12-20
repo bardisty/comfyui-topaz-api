@@ -10,7 +10,7 @@ from aiohttp import web
 import folder_paths
 from comfy_api.latest import InputImpl
 
-from . import video_audio
+from . import video_audio, video_clips
 from .client import TopazHTTPError, api_key
 from .dimensions import OutputSizeError
 from .video import (ENCODERS, INTERPOLATION, MODEL_IDS, NO_UPSCALE, aspect_warning, build_request, check_frames,
@@ -81,12 +81,17 @@ def _expected(source, settings):
         raise ValueError("Choose a model or turn on interpolation.")
     first = INTERPOLATION[choice] if name == NO_UPSCALE else MODEL_IDS[name]
     check_interpolation(name, choice)
-    if source["frames"]:
-        check_frames(first, source["frames"], settings.get("prompted") is True)
+    duration, frames = source["duration"], source["frames"]
+    clip = video_clips.selection(settings)
+    if clip:
+        frames = clip.frames(duration, source["fps"])
+        duration = clip.duration
+    if frames:
+        check_frames(first, frames, settings.get("prompted") is True)
     width, height = output_size(source["width"], source["height"], first, settings["resolution"],
                                 ENCODERS[settings["encoder"]][0], settings.get("output_width", 0),
                                 settings.get("output_height", 0))
-    duration, frames = source["duration"], None
+    frames = None
     if duration and fps:
         duration, frames = output_timing(duration, fps, slowmo)
     audio = video_audio.fields(settings.get("audio", "Copy"))
@@ -122,6 +127,8 @@ async def info(request):
 
 def preview_request(data):
     # Only direct MP4 inputs can be priced without rendering or transcoding.
+    if video_clips.selection(data):
+        raise ValueError("Run with estimate_only to price a test clip.")
     path = _input_path(data["file"], mp4_only=True)
     with path.open("rb") as source:
         if source.read(8)[4:] not in (b"ftyp", b"moov", b"mdat", b"free", b"wide"):

@@ -66,6 +66,12 @@ INTERPOLATION = {"Apollo": "apo-8", "Apollo Fast": "apf-2", "Chronos": "chr-2", 
 # measured against the live API: Starlight / Astra requests accept only these interpolation models
 GENERATIVE_INTERPOLATION = {"apo-8", "chr-2"}
 GENERATIVE_IDS = {mid for _, mid, _ in GENERATIVE}
+# Personal presets can use models outside the short list in the guide.
+PRESET_INTERPOLATION = {
+    name: ["off", *(key for key, mid in INTERPOLATION.items() if mid in GENERATIVE_INTERPOLATION)]
+    for name, _, _ in GENERATIVE
+}
+PRESET_INTERPOLATION[NO_UPSCALE] = list(INTERPOLATION)
 
 RESOLUTIONS = {"4K (2160p)": (2160, 3840), "1440p": (1440, 2560), "1080p": (1080, 1920), "2x source": 2.0,
                "source size": 1.0}
@@ -100,7 +106,7 @@ def _model_guide():
          f"Raise creativity for bigger changes. Up to {AST2_MAX_FRAMES_WITH_PROMPT:,} frames with a prompt "
          f"or {AST2_MAX_FRAMES:,} without one."),
     ]
-    allowed = ["off"] + [name for name, mid in INTERPOLATION.items() if mid in GENERATIVE_INTERPOLATION]
+
     def relative(goal, **values):
         # Reset the other sliders too, including values hidden under advanced inputs.
         sliders = {name: 0 for _, name, *_ in PRECISION_FIELDS}
@@ -119,7 +125,7 @@ def _model_guide():
     for mid, goal, tip in choices:
         item = dict(model=MODEL_NAMES[mid], goal=goal, tip=tip, presets=presets.get(mid, []))
         if mid in GENERATIVE_IDS:
-            item["allowed_interpolation"] = allowed
+            item["allowed_interpolation"] = PRESET_INTERPOLATION[item["model"]]
         guide.append(item)
     guide.append(dict(model=NO_UPSCALE, goal="Change only the frame rate",
                       tip="Keep the source size. Set fps to the frame rate you want.", start_interpolation="Apollo"))
@@ -471,8 +477,9 @@ class TopazVideoUpscale(io.ComfyNode):
                 io.DynamicCombo.Input("model", options=_model_options(),
                                       tooltip="Try Proteus for cleanup, Iris for faces or Gaia CG for animation. "
                                               "Starlight and Astra can rebuild detail and are billed per output frame. "
-                                              "Use Help me choose a model for a recommendation.",
-                                      extra_dict={"topaz_guide": _model_guide()}),
+                                              "Use Help me choose a model for recommendations or to save your own presets.",
+                                      extra_dict={"topaz_guide": _model_guide(),
+                                                  "topaz_preset_interpolation": PRESET_INTERPOLATION}),
                 io.Combo.Input("resolution", options=list(RESOLUTIONS), default="4K (2160p)",
                                tooltip="Used when both output dimensions are 0. 4K/1440p/1080p set the short edge "
                                        "(long edge capped at the 16:9 width). Ignored for interpolation only."),

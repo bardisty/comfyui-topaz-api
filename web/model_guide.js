@@ -1,3 +1,6 @@
+import { PresetError, PresetLibrary } from "./presets.js";
+import { downloadPreset, editPreset, settingsText } from "./preset_editor.js";
+
 const { app } = window.comfyAPI.app;
 const guides = new Map();
 const widget = (node, name) => node.widgets?.find(w => w.name === name);
@@ -11,6 +14,7 @@ function linked(node, name) {
 // Switching a dynamic combo removes its child inputs. Never disconnect an
 // upstream node or assume a linked setting matches the local value.
 export function selection(node, choice) {
+  if (choice.error) return { error: choice.error };
   const model = widget(node, "model");
   if (!model?.options?.values?.includes(choice.model)) {
     return { error: "This model is unavailable. Refresh ComfyUI after updating the pack." };
@@ -88,33 +92,35 @@ function presetTip(settings) {
   return values.join(", ") + ".";
 }
 
-function showGuide(node, choices) {
+function showGuide(node, definition) {
   if (document.querySelector("dialog.topaz-guide[open]")) return;
+  const choices = definition.topaz_guide;
   const video = node.comfyClass === "TopazAPIVideoUpscale";
   const dialog = document.createElement("dialog");
   dialog.className = "topaz-guide";
   dialog.setAttribute("aria-labelledby", "topaz-guide-title");
   dialog.innerHTML = `
     <style>
-      dialog.topaz-guide { position:fixed; inset:0; margin:auto; padding:0; width:min(650px,94vw);
+      dialog.topaz-guide, .topaz-guide .preset-editor { position:fixed; inset:0; margin:auto; padding:0; width:min(650px,94vw);
         max-height:92dvh; box-sizing:border-box; background:var(--comfy-menu-bg,#222);
         border:1px solid var(--border-color,#555); border-radius:12px; box-shadow:0 14px 52px #0005;
         color:var(--input-text,#eee); font:14px/1.4 system-ui; overflow-wrap:anywhere }
       .topaz-guide[open] { display:flex; flex-direction:column }
-      .topaz-guide::backdrop { background:#0006 }
+      .topaz-guide::backdrop,.topaz-guide .preset-editor::backdrop { background:#0006 }
+      .topaz-guide [hidden] { display:none !important }
       .topaz-guide header { padding:18px 20px 12px }
       .topaz-guide h2 { margin:0 0 4px; font:600 19px/1.3 system-ui }
       .topaz-guide .current,.topaz-guide .tip,.topaz-guide [role=status] { font-size:13px; opacity:.85 }
       .topaz-guide .choices { overflow-y:auto; overscroll-behavior:contain; padding:3px 16px; min-height:85px }
       .topaz-guide h3 { margin:12px 0 4px; padding:12px 12px 3px; font:600 14px/1.4 system-ui;
         border-top:1px solid var(--border-color,#555) }
-      .topaz-guide label { display:flex; gap:10px; padding:10px 12px; border-radius:8px;
+      .topaz-guide .choices label { display:flex; gap:10px; padding:10px 12px; border-radius:8px;
         cursor:pointer; border:1px solid transparent }
-      .topaz-guide label:hover { background:var(--comfy-input-bg,#333) }
-      .topaz-guide label:has(:checked) { background:color-mix(in srgb,currentColor 8%,transparent);
+      .topaz-guide .choices label:hover { background:var(--comfy-input-bg,#333) }
+      .topaz-guide .choices label:has(:checked) { background:color-mix(in srgb,currentColor 8%,transparent);
         border-color:color-mix(in srgb,currentColor 48%,transparent) }
-      .topaz-guide label:has(:focus-visible) { outline:2px solid currentColor }
-      .topaz-guide label:has(:focus-visible) input { outline:none }
+      .topaz-guide .choices label:has(:focus-visible) { outline:2px solid currentColor }
+      .topaz-guide .choices label:has(:focus-visible) input { outline:none }
       .topaz-guide input { margin:3px 0 0; width:14px; height:14px; flex:none; accent-color:var(--p-primary-color,#5497df) }
       .topaz-guide .info { flex:1 }
       .topaz-guide .row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 12px }
@@ -124,8 +130,7 @@ function showGuide(node, choices) {
       .topaz-guide [role=status] { min-height:2.8em }
       .topaz-guide .warning { font-weight:600 }
       .topaz-guide .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:12px }
-      .topaz-guide .modes { margin-top:12px; display:flex; gap:4px }
-      .topaz-guide .modes[hidden] { display:none }
+      .topaz-guide .modes { margin-top:12px; display:flex; flex-wrap:wrap; gap:4px }
       .topaz-guide .modes button { padding:5px 12px; font-size:13px; border-color:transparent }
       .topaz-guide .modes [aria-pressed=true] { border-color:var(--border-color,#666); background:var(--comfy-input-bg,#333) }
       .topaz-guide button { padding:7px 16px; font:600 14px system-ui; cursor:pointer;
@@ -133,16 +138,41 @@ function showGuide(node, choices) {
       .topaz-guide .apply { background:var(--input-text,#eee); color:var(--comfy-menu-bg,#222) }
       .topaz-guide button:disabled { opacity:.45; cursor:default }
       .topaz-guide button:enabled:hover { opacity:.85 }
+      .topaz-guide .tools { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:14px }
+      .topaz-guide .tools button { padding:5px 10px; font-size:13px }
+      .topaz-guide .manage { margin:0 0 12px; border-top:1px solid var(--border-color,#555); padding-top:12px }
+      .topaz-guide .manage .remove { margin-left:auto }
+      .topaz-guide .empty { padding:15px 12px; text-align:center; opacity:.85 }
+      .topaz-guide .preset-editor { padding:20px; width:min(458px,94vw) }
+      .topaz-guide .name { display:block; margin-top:16px }
+      .topaz-guide .name input { display:block; margin-top:6px; width:100%; padding:9px; height:auto;
+        border:1px solid var(--border-color,#666); box-sizing:border-box; border-radius:6px;
+        font:inherit; color:inherit; background:var(--comfy-input-bg,#333) }
+      .topaz-guide .summary { background:var(--comfy-input-bg,#333); margin:14px 0; padding:12px; border-radius:6px }
+      .topaz-guide .include { display:flex; gap:8px; font-size:13px; cursor:pointer }
+      .topaz-guide .prompt { display:block; margin-top:6px; white-space:pre-wrap; max-height:7em; overflow:auto;
+        font:13px/1.4 system-ui; user-select:text }
+      .topaz-guide [role=alert]:not(:empty) { margin-top:10px; font-weight:600 }
+      .topaz-guide .danger { background:#ad3030; color:white }
     </style>
     <header>
       <h2 id="topaz-guide-title">Choose ${video ? "a video" : "an image"} model</h2>
       <div class="current"></div>
       <div class="modes" role="group" aria-label="Choose by model or preset">
-        <button class="models">Models</button><button class="presets">Presets</button>
+        <button class="models">Models</button><button class="presets">Presets</button><button class="mine">My Presets</button>
+      </div>
+      <div class="tools create" hidden>
+        <button class="save">Save current settings</button><button class="import">Import JSON</button>
+        <input class="file" type="file" accept=".json,application/json" hidden>
       </div>
     </header>
     <div class="choices" role="radiogroup" aria-label="What do you want to do?"></div>
     <footer>
+      <div class="tools manage" hidden>
+        <button class="update">Update from node</button><button class="rename">Rename</button>
+        <button class="duplicate">Duplicate</button><button class="export">Export JSON</button>
+        <button class="remove">Delete</button>
+      </div>
       <div role="status" aria-live="polite"></div>
       <div class="actions"><button class="cancel">Cancel</button><button class="apply">Apply model</button></div>
     </footer>`;
@@ -159,7 +189,11 @@ function showGuide(node, choices) {
   let selected;
 
   function preview() {
+    if (!selected) return;
     const { changes, error } = selection(node, selected);
+    if (selected.item) {
+      for (const action of ["rename", "duplicate", "export"]) find("." + action).disabled = !!selected.error;
+    }
     confirm.disabled = !changes;
     status.className = error ? "warning" : "";
     if (!changes) {
@@ -168,7 +202,9 @@ function showGuide(node, choices) {
     }
     const notes = [];
     if (changes.model) notes.push("Switching models can reset prompts and sliders.");
-    if (selected.settings) notes.push("You can edit these settings after applying.");
+    if ("model.prompt" in changes) notes.push("Applying will set the saved prompt.");
+    else if (selected.item && !changes.model && widget(node, "model.prompt")?.value) notes.push("Your current prompt stays in place.");
+    if (selected.settings && !selected.item) notes.push("You can edit these settings after applying.");
     if (changes.interpolation) notes.push("Enables " + changes.interpolation + ". Check the target fps.");
     notes.push(video ? "Estimate credits again before running." : "Output size and credit limit stay the same.");
     status.textContent = notes.join(" ");
@@ -192,6 +228,12 @@ function showGuide(node, choices) {
     label.querySelector("strong").textContent = choice.goal;
     label.querySelector(".model").textContent = choice.model;
     label.querySelector(".tip").textContent = choice.tip;
+    if (choice.settings?.prompt) {
+      const prompt = document.createElement("span");
+      prompt.className = "prompt";
+      prompt.textContent = "Prompt: " + choice.settings.prompt;
+      label.querySelector(".info").append(prompt);
+    }
     if (costs?.[choice.model]) {
       const cost = document.createElement("span");
       cost.className = "cost";
@@ -209,13 +251,10 @@ function showGuide(node, choices) {
     return label;
   }
 
-  function showList(usePresets) {
-    const list = usePresets ? presets : choices;
-    selected = list.find(c => c.model === current && !selection(node, c).changes)
+  function showList(list, preferred) {
+    selected = list.find(c => preferred && c.item === preferred)
+      ?? list.find(c => c.model === current && !c.error && !selection(node, c).changes)
       ?? list.find(c => c.model === current) ?? list[0];
-    find(".models").setAttribute("aria-pressed", String(!usePresets));
-    find(".presets").setAttribute("aria-pressed", String(usePresets));
-    confirm.textContent = usePresets ? "Apply preset" : "Apply model";
     find(".choices").replaceChildren();
     const labels = list.map(addChoice);
     preview();
@@ -223,9 +262,92 @@ function showGuide(node, choices) {
     labels[list.indexOf(selected)].scrollIntoView?.({ block: "nearest" });
   }
 
-  find(".modes").hidden = !presets.length;
-  find(".models").onclick = () => showList(false);
-  find(".presets").onclick = () => showList(true);
+  let library, items;
+  function showSaved(preferred) {
+    status.className = "";
+    find(".create").hidden = false;
+    find(".manage").hidden = !items.length;
+    if (!items.length) {
+      selected = undefined;
+      confirm.disabled = true;
+      find(".choices").innerHTML = '<div class="empty">Save your first preset or import one from a JSON file.</div>';
+      status.textContent = "Presets are saved to this ComfyUI profile. They never queue a job.";
+      return;
+    }
+    showList(items.map(item => {
+      try {
+        return { ...library.choice(item), item, tip: settingsText(item) };
+      } catch (error) {
+        return { item, model: item.model, goal: item.name, tip: "Unavailable", error: error.message };
+      }
+    }), preferred);
+  }
+
+  function warn(error) {
+    status.className = "warning";
+    status.textContent = error instanceof PresetError ? error.message : "Could not read presets. Check the ComfyUI user directory.";
+  }
+
+  async function switchTab(mode) {
+    for (const tab of ["models", "presets", "mine"]) find("." + tab).setAttribute("aria-pressed", String(mode === tab));
+    find(".manage").hidden = find(".create").hidden = true;
+    confirm.textContent = mode === "models" ? "Apply model" : "Apply preset";
+    find(".cancel").textContent = mode === "mine" ? "Close" : "Cancel";
+    library = undefined;
+    if (mode !== "mine") return showList(mode === "models" ? choices : presets);
+    selected = undefined;
+    confirm.disabled = true;
+    find(".choices").replaceChildren();
+    status.className = "";
+    status.textContent = "Loading presets…";
+    const request = library = new PresetLibrary(video ? "video" : "image", definition, window.comfyAPI.api.api);
+    try {
+      const saved = await request.read();
+      if (request !== library || !dialog.open) return;
+      items = saved;
+      showSaved();
+    } catch (error) {
+      if (request === library && dialog.open) warn(error);
+    }
+  }
+
+  async function manage(action, file) {
+    const active = library;
+    const previous = ["update", "rename", "remove"].includes(action) ? selected.item : null;
+    let item;
+    try {
+      if (action === "save" || action === "update") {
+        if (linked(node, "model")) throw new PresetError("Disconnect linked model settings before saving a preset.");
+        item = active.capture(node);
+        if (previous) item.name = previous.name;
+      } else if (action === "import") {
+        item = await active.importFile(file);
+        if (active !== library || !dialog.open) return;
+      } else item = selected.item;
+      if (action === "export" && !item.settings.prompt) return downloadPreset(active, item);
+    } catch (error) {
+      return warn(error);
+    }
+    editPreset(dialog, action, item, previous, async result => {
+      if (action === "export") return downloadPreset(active, result);
+      items = await active.edit(items, previous, action === "remove" ? null : result);
+      showSaved(result);
+      const message = action === "remove" ? "Preset deleted." : action === "import" ? "Preset imported." : "Preset saved.";
+      status.textContent = message + " " + status.textContent;
+    });
+  }
+
+  find(".presets").hidden = !presets.length;
+  for (const tab of ["models", "presets", "mine"]) find("." + tab).onclick = () => switchTab(tab);
+  for (const action of ["save", "update", "rename", "duplicate", "export", "remove"]) {
+    find("." + action).onclick = () => manage(action);
+  }
+  const file = find(".file");
+  find(".import").onclick = () => file.click();
+  file.onchange = () => {
+    if (file.files[0]) manage("import", file.files[0]);
+    file.value = "";
+  };
   find(".cancel").onclick = () => dialog.close();
   confirm.onclick = () => {
     const changes = preview();
@@ -238,19 +360,19 @@ function showGuide(node, choices) {
   };
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   document.body.append(dialog);
-  showList(false);
+  switchTab("models");
 }
 
 app.registerExtension({
   name: "TopazAPI.ModelGuide",
   beforeRegisterNodeDef(_type, data) {
-    const choices = data.input?.required?.model?.[1]?.topaz_guide;
-    if (choices?.length) guides.set(data.name, choices);
+    const definition = data.input?.required?.model?.[1];
+    if (definition?.topaz_guide?.length) guides.set(data.name, definition);
   },
   nodeCreated(node) {
-    const choices = guides.get(node.comfyClass);
-    if (!choices) return;
-    const button = node.addWidget("button", "Help me choose a model", null, () => showGuide(node, choices), { serialize: false });
+    const definition = guides.get(node.comfyClass);
+    if (!definition) return;
+    const button = node.addWidget("button", "Help me choose a model", null, () => showGuide(node, definition), { serialize: false });
     button.serialize = false;
   },
 });

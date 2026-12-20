@@ -287,7 +287,7 @@ Switching models can reset model-specific controls, including prompts. Your scal
 
 ### Model presets
 
-Select **Presets** in the guide to see suggested settings for common tasks. Check the values and click **Apply preset**. You can adjust the controls afterwards and save them with your workflow. Applying a preset never queues a job.
+Select **Presets** in the guide to see suggested settings for common tasks, or [save your own](#my-presets). Check the values and click **Apply preset**. You can adjust the controls afterwards and save them with your workflow. Applying a preset never queues a job.
 
 - **Images** have starting points for natural photos, compressed web photos, flat artwork, lettering and scans. For example, **Clean up a compressed web photo** sets Standard 2 to 0.3 sharpening, 0.45 denoising and 0.75 compression repair.
 - **Videos** have starting points for low light, blocky footage, soft faces, animation and gentler Starlight sharpening. Precision presets use **Relative** and reset the remaining model sliders to zero, including hidden ones. Check the advanced inputs to fine-tune them.
@@ -295,6 +295,22 @@ Select **Presets** in the guide to see suggested settings for common tasks. Chec
 Presets leave output size, interpolation, audio, encoding and spending controls alone. Check the new estimate before running. Try a small sample first.
 
 <img src="docs/images/model-guide.png" width="650" alt="Image presets in the model guide showing the model, settings and estimated cost for each choice.">
+
+### My Presets
+
+Save the settings you've tuned and use them in another workflow. For example, set Proteus to **Relative**, adjust the noise and sharpening sliders and try a [video test render](#video-test-renders). Save the settings you like for the rest of the footage.
+
+1. Set the model and its controls on **Image Upscale** or **Video Upscale**. Open **Help me choose a model → My Presets → Save current settings**.
+2. Give the preset a name, review the values and click **Save preset**. Image and video presets have separate lists in your ComfyUI profile. They survive restarts and work without a Topaz key.
+3. On another node of the same kind, open **My Presets**, select the saved name and click **Apply preset**. Check the credit estimate before you run.
+
+<img src="docs/images/my-presets.png" width="650" alt="My Presets on Image Upscale with Family photos selected. The guide shows its Standard 2 settings, estimated cost and controls for managing the preset.">
+
+Presets include model controls such as seeds and advanced sliders. Output size, interpolation, audio, encoding, test range, `max_credits`, `estimate_only` and `render_version` stay as set on the destination node. The guide stops if a model control is connected or the chosen video model needs different interpolation.
+
+- **Update from node** replaces the selected preset with the node's current settings after confirmation. **Duplicate** keeps the original. **Rename** and **Delete** leave existing workflows unchanged.
+- **Export JSON** downloads the selected preset. Use **Import JSON** on the same kind of node to review and save it under an unused name. Importing leaves the node untouched.
+- **Prompts are optional.** Check **Include prompt** to save or share one. Anyone using the same profile can see saved prompts. Applying a preset without a prompt keeps the current text if the model stays the same. Changing models can reset it.
 
 ### Images
 

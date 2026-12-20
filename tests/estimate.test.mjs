@@ -5,14 +5,18 @@ let extension, Box;
 globalThis.window = { comfyAPI: { app: { app: { registerExtension: (e) => { extension = e; } } } } };
 globalThis.HTMLElement = class {
   style = {};
+  hidden = false;
   append() {}
-  setAttribute() {}
+  setAttribute(name, value) { this[name] = value; }
+  getAttribute(name) { return this[name]; }
   addEventListener() {}
 };
 globalThis.customElements = { define: (_, ctor) => { Box = ctor; } };
 globalThis.document = {
+  head: new HTMLElement(),
   createElement: (name) => name === "topaz-credit-estimate" ? new Box() : new HTMLElement(),
 };
+globalThis.ResizeObserver = class { observe() {} };
 const { dimensions, estimate } = await import("../web/estimate.js");
 const pricing = {
   topaz_rates: { "Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2, "High Fidelity 3": 24, "Recover 3": 4 },
@@ -75,17 +79,24 @@ test("estimate widget handles file changes, manual inputs and disconnect without
   box.fields.forEach((f, i) => { f.valueAsNumber = [2000, 1000, 4][i]; });
   assert.equal(read(), "Manual  Est. 4 credits");
   assert.match(box.title, /4000 × 2000 px/);
+  assert.equal(box.detail.hidden, false);
+  assert.match(box.detail.textContent, /4000 × 2000 px/);
   box.fields[2].validity = { badInput: true };
   assert.match(read(), /whole numbers/);
+  assert.equal(box.detail.textContent, "Check Batch size.");
+  assert.equal(box.fields[2]["aria-invalid"], "true");
+  assert.equal(box.summary.className, "estimate-summary warning");
   box.fields[2].validity.badInput = false;
   assert.equal(read(), "Manual  Est. 4 credits");
+  assert.equal(box.fields[2]["aria-invalid"], "false");
+  assert.equal(box.summary.className, "estimate-summary");
   box.fields[0].value = "512.5";
   box.fields[0].valueAsNumber = 512.5;
   assert.match(read(), /whole numbers/);
   sources.image = null;
   upscale.inputs[0].link = null;
   assert.equal(read(), "1 credit per 8 output MP");
-  assert.equal(box.manual.style.display, "none");
+  assert.equal(box.manual.hidden, true);
 });
 
 test("cycles and runtime dimensions do not produce a stale quote", () => {
@@ -165,11 +176,11 @@ test("subgraph inputs offer manual estimates unless scale or model is linked", (
   extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
   extension.nodeCreated(upscale);
   box.refresh();
-  assert.equal(box.manual.style.display, "flex");
+  assert.equal(box.manual.hidden, false);
   for (const name of ["model", "scale"]) {
     upscale.inputs[1] = { name, get link() { throw Error("deprecated"); } };
     box.refresh();
-    assert.equal(box.manual.style.display, "none");
+    assert.equal(box.manual.hidden, true);
     assert.equal(box.detail.hidden, false);
     assert.match(box.detail.textContent, /runtime/);
   }
@@ -288,5 +299,5 @@ test("indirect image loads show progress and stop retrying a missing file", (t) 
     box.refresh();
   }
   assert.equal(images.length, 3);
-  assert.equal(box.manual.style.display, "flex");
+  assert.equal(box.manual.hidden, false);
 });

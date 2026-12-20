@@ -1,11 +1,11 @@
+import { addPanelWidget, panelBody } from "./node_panel.js";
+
 // Estimate locally from the graph. Never queue a job or query Topaz for a price.
 const { app } = window.comfyAPI.app;
 const NODE = "TopazAPIImageUpscale";
+const manualLabels = ["Width", "Height", "Batch size"];
 let pricing;
 const fileSizes = new WeakMap();
-const vueNodes = () => app.extensionManager?.setting?.get?.("Comfy.VueNodes.Enabled");
-const margin = 4;
-const slotHeight = () => 58 + (vueNodes() ? 0 : 2 * margin);
 
 function connected(node, name) {
   const index = node.inputs?.findIndex((slot) => slot.name === name);
@@ -184,34 +184,30 @@ class CreditEstimate extends HTMLElement {
 
   init(node) {
     this.node = node;
-    this.style.cssText = "display:flex;flex-direction:column;justify-content:center;gap:3px;" +
-      "box-sizing:border-box;width:100%;height:58px;min-height:58px;max-height:58px;flex:0 0 auto;" +
-      "padding:5px 9px;border-radius:6px;" +
-      "background:var(--comfy-input-bg,#222);color:var(--input-text,#ddd);font:12px/16px system-ui;" +
-      "font-variant-numeric:tabular-nums";
+    this.body = panelBody(this, "Image credit estimate");
+    this.summary = document.createElement("div");
+    this.summary.className = "estimate-summary";
+    this.summary.setAttribute("role", "status");
     this.heading = document.createElement("strong");
-    this.heading.style.cssText = "white-space:pre;text-overflow:ellipsis;overflow:hidden";
-    this.heading.setAttribute("aria-live", "polite");
     this.detail = document.createElement("span");
-    this.detail.style.cssText = this.heading.style.cssText;
+    this.summary.append(this.heading, this.detail);
     this.manual = document.createElement("div");
-    this.manual.style.cssText = "display:flex;gap:4px;align-items:center";
-    this.manual.append("Input");
-    this.fields = ["Width", "Height", "Batch"].map((name) => {
+    this.manual.className = "source-inputs";
+    this.manual.hidden = true;
+    this.fields = manualLabels.map(name => {
       const field = document.createElement("input");
       field.type = "number";
       field.min = "1";
       field.step = "1";
-      field.placeholder = name;
+      const label = document.createElement("label");
+      label.textContent = name;
       field.title = "Source " + name.toLowerCase() + " for estimate only. Does not change the job.";
-      field.setAttribute("aria-label", field.title);
-      field.style.cssText = "width:0;flex:1;min-width:0;background:var(--comfy-menu-bg,#333);" +
-        "color:inherit;border:1px solid var(--border-color,#666);border-radius:4px;padding:2px 4px;font:inherit";
       field.addEventListener("input", () => this.refresh());
-      this.manual.append(field);
+      label.append(field);
+      this.manual.append(label);
       return field;
     });
-    this.append(this.heading, this.detail, this.manual);
+    this.body.append(this.summary, this.manual);
   }
 
   refresh() {
@@ -239,13 +235,19 @@ class CreditEstimate extends HTMLElement {
     this.wasManual = manual;
     if (manual) {
       const [w, h, batch] = this.fields.map((f) => f.valueAsNumber);
-      if (this.fields.some((f) => f.validity?.badInput || (f.value && !positive(f.valueAsNumber)))) {
-        result = { title: "Use whole numbers ≥ 1", detail: "Invalid input", warn: true };
+      const invalid = manualLabels.filter((_, i) => {
+        const f = this.fields[i];
+        const bad = !!f.validity?.badInput || (!!f.value && !positive(f.valueAsNumber));
+        if (f.getAttribute("aria-invalid") !== String(bad)) f.setAttribute("aria-invalid", String(bad));
+        return bad;
+      });
+      if (invalid.length) {
+        result = { title: "Use whole numbers ≥ 1", detail: "Check " + invalid.join(", ") + ".", warn: true };
       } else if (positive(w) && positive(h)) {
         source = { w, h, batch };
         result = estimate(this.node, source, pricing);
       } else {
-        result.detail = "Enter source width, height and optional batch size.";
+        result.detail = "Enter the input size. Batch size is optional.";
       }
     }
     this.quotedSource = source;
@@ -254,10 +256,9 @@ class CreditEstimate extends HTMLElement {
     const heading = manual ? "Manual  " + title : title;
     if (this.heading.textContent === heading && this.detail.textContent === detail) return;
     this.heading.textContent = heading;
-    this.heading.style.color = warn ? "var(--p-yellow-400,#f5c542)" : "";
+    this.summary.className = warn ? "estimate-summary warning" : "estimate-summary";
     this.detail.textContent = detail;
-    this.detail.hidden = manual;
-    this.manual.style.display = manual ? "flex" : "none";
+    this.manual.hidden = !manual;
     this.title = heading + "\n" + detail;
   }
 }
@@ -272,10 +273,9 @@ app.registerExtension({
     if (node.comfyClass !== NODE || !pricing?.topaz_rates) return;
     const box = document.createElement("topaz-credit-estimate");
     box.init(node);
-    const widget = node.addDOMWidget("credit_estimate", "topaz_credit_estimate", box, {
-      serialize: false, hideOnZoom: false, margin, getMinHeight: slotHeight, getMaxHeight: slotHeight,
+    const widget = addPanelWidget(node, "credit_estimate", "topaz_credit_estimate", box, box.body, {
+      min: 58, max: 188, margin: 4, minWidth: 260,
     });
-    widget.serialize = false;
     // The model guide compares the same dimensions, including manual entries.
     widget.modelCosts = () => {
       box.refresh();
@@ -286,9 +286,5 @@ app.registerExtension({
       }
       return costs;
     };
-    if (!vueNodes()) {
-      const [width, height] = node.computeSize();
-      node.setSize([Math.max(260, node.size[0], width), Math.max(node.size[1], height)]);
-    }
   },
 });

@@ -482,7 +482,7 @@ const markup = `
     @media (max-width:620px) {
       .topaz-history { padding:12px }
       .topaz-history input { flex-basis:100% }
-      .topaz-history .filters .select-wrap { flex:1 }
+      .topaz-history .filters .select-wrap { flex:auto }
       .topaz-history summary { grid-template-columns:1.4fr 1fr 14px; gap:5px 8px }
       .topaz-history summary::after { grid-area:1/3/3 }
       .topaz-history .cost { text-align:left; font-size:13px }

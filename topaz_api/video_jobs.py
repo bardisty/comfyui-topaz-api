@@ -12,7 +12,7 @@ import aiohttp
 import comfy.model_management
 import comfy.utils
 
-from . import video_audio
+from . import video_audio, video_clips
 from .client import TopazHTTPError, _https, _interrupted, _interruptible, _json
 
 POLL_SECONDS = 10
@@ -188,7 +188,8 @@ def media_info(path):
         stream = media.streams.video[0]
         brand = media.metadata.get("major_brand", "").strip()
         container = "mov" if brand == "qt" or stream.codec_context.name == "prores" else "mp4"
-        # Optional timing must never make an otherwise usable download fail.
+        width, height = stream.codec_context.width, stream.codec_context.height
+        # Optional timing and rotation must never make a usable download fail.
         timing = dict(fps=None, frames=None, duration_seconds=None)
         try:
             fps = float(stream.average_rate or 0)
@@ -199,7 +200,9 @@ def media_info(path):
                 timing["frames"] = stream.frames
             if duration > 0 and math.isfinite(duration):
                 timing["duration_seconds"] = duration
+            if video_clips.swaps_axes(media):
+                width, height = height, width
         except (ArithmeticError, ValueError, TypeError, av.FFmpegError):
             pass
-        return dict(width=stream.codec_context.width, height=stream.codec_context.height, container=container, **timing,
+        return dict(width=width, height=height, container=container, **timing,
                     audio_codecs=video_audio.tracks(media.streams.audio))

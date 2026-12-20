@@ -1,6 +1,7 @@
-"""Prepare test renders locally. Only a verified temporary MP4 can reach the upload path."""
+"""Prepare local test clips and verify the geometry and timing of converted uploads."""
 import math
 import os
+import struct
 from dataclasses import dataclass, replace
 
 from comfy_api.latest import InputImpl, Types, io
@@ -99,8 +100,41 @@ def encode(video, clip, workdir, crf):
     return path
 
 
+def swaps_axes(media):
+    """A quarter turn exchanges the stored width and height at playback."""
+    stream = media.streams.video[0]
+    side_data = getattr(stream.codec_context, "coded_side_data", None)
+    if side_data is None:
+        # Older PyAV exposes the display rotation only on a decoded frame.
+        frame = next(media.decode(stream), None)
+        return frame is not None and frame.rotation % 180 == 90
+    matrix = side_data.get("display_matrix")
+    if not matrix:
+        return False
+    # FFmpeg's display matrix is nine native-endian int32s. For 90° or 270°
+    # the two axis vectors (a, b) and (c, d) both point along the other axis.
+    if len(matrix) != 36:
+        raise ValueError("Invalid video display matrix.")
+    a, b, _, c, d = struct.unpack_from("=5i", matrix)
+    return a == d == 0 and b != 0 and c != 0
+
+
+def rotated_size(path):
+    """Return the display dimensions if this MP4 needs a local rotation."""
+    import av
+
+    try:
+        with open(path, "rb") as file, av.open(file, format="mov", options={"protocol_whitelist": "none"}) as media:
+            if not swaps_axes(media):
+                return None
+            codec = media.streams.video[0].codec_context
+            return codec.height, codec.width
+    except (av.FFmpegError, OSError, EOFError, ValueError, IndexError, AttributeError):
+        raise RuntimeError("Could not check the MP4 orientation. Check the input file. No video uploaded.") from None
+
+
 def inspect(path, clip, source_fps):
-    """Price the exact encoded file. Allow one frame for timestamp rounding at the cut."""
+    """Price the exact encoded file. Allow one frame for timestamp rounding at a cut."""
     import av
 
     try:
@@ -108,14 +142,20 @@ def inspect(path, clip, source_fps):
             stream, = media.streams.video
             width, height = stream.codec_context.width, stream.codec_context.height
             fps = float(stream.average_rate or 0)
+            if not math.isfinite(fps) or min(width, height, fps, stream.frames) <= 0 or swaps_axes(media):
+                raise ValueError("Invalid converted video.")
+            if not clip:
+                return width, height, fps, stream.frames
             seconds = float(stream.duration * stream.time_base)
             tolerance = 1 / source_fps + 1e-6
-            if (not math.isfinite(fps) or min(width, height, fps, stream.frames, seconds) <= 0
-                    or abs(seconds - clip.duration) > tolerance
+            if (seconds <= 0 or abs(seconds - clip.duration) > tolerance
                     or abs(stream.frames / fps - clip.duration) > tolerance
                     or media.duration / av.time_base > clip.duration + tolerance):
                 raise ValueError("Unexpected test clip duration.")
             return width, height, fps, stream.frames
     except (av.FFmpegError, OSError, EOFError, ValueError, TypeError, ArithmeticError):
+        if not clip:
+            raise RuntimeError("Could not verify the converted MP4 dimensions or timing. No video uploaded. "
+                               "Try exporting the source in its intended orientation first.") from None
         raise RuntimeError("Could not verify the test clip duration. No video uploaded. "
                            "Try a different range or a constant frame rate source.") from None

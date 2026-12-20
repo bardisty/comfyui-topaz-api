@@ -389,8 +389,6 @@ async def estimate_report(session, body, max_credits, *, include_input=False, so
         *video_audio.request_details(body, source_audio),
         "No video uploaded or credits reserved.",
     ])
-    if not include_input and out["audioTransfer"] == "None":
-        lines.append("Quote uses the original MP4 size. Run with estimate_only for the size after audio removal.")
     source = src["resolution"]
     notice = aspect_warning(source["width"], source["height"], size["width"], size["height"])
     if notice:
@@ -493,7 +491,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 io.String.Input("filename_prefix", default="video/topaz",
                                 tooltip="Path under ComfyUI's output folder; a counter and the extension are added."),
                 io.Int.Input("upload_crf", default=10, min=0, max=30, advanced=True,
-                             tooltip="H.264 quality when encoding test clips, edited videos or non-MP4 inputs "
+                             tooltip="H.264 quality when encoding test clips, rotated or edited videos, or non-MP4 inputs "
                                      "(lower is better; 10 is visually lossless)."),
                 io.Int.Input("max_credits", default=0, min=0, max=1_000_000, optional=True,
                              tooltip="Stop before reserving credits or uploading if the upper estimate exceeds this "
@@ -533,23 +531,31 @@ class TopazVideoUpscale(io.ComfyNode):
             raise ValueError("estimate_only must be a boolean.")
         clip = video_clips.selection(range_inputs)
         (src_w, src_h, fps, frames), filters = video_info(video, model, interpolation, clip)
-        # Fail before converting a generated clip to a potentially large temporary MP4.
-        output_size(src_w, src_h, filters[0]["model"], resolution, ENCODERS[encoder][0], output_width, output_height)
+        # Reject invalid targets before encoding. A quarter turn can change an
+        # inferred side, so build_request checks the actual orientation again.
+        target = (filters[0]["model"], resolution, ENCODERS[encoder][0], output_width, output_height)
+        try:
+            output_size(src_w, src_h, *target)
+        except OutputSizeError:
+            if bool(output_width) == bool(output_height):
+                raise
+            output_size(src_h, src_w, *target)
         key = api_key()
 
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                          ignore_cleanup_errors=True) as workdir:
             if clip:
                 src_path = await asyncio.to_thread(video_clips.encode, video, clip, workdir, upload_crf)
+                converted = True
             else:
-                src_path = cls._upload_file(video, workdir, upload_crf)
+                src_path, converted = await asyncio.to_thread(cls._upload_file, video, workdir, upload_crf)
             if audio == "Remove":
                 src_path = await video_audio.remove(src_path, workdir)
-            if clip:
-                src_w, src_h, fps, frames = video_clips.inspect(src_path, clip, fps)
+            if converted:
+                src_w, src_h, fps, frames = await asyncio.to_thread(video_clips.inspect, src_path, clip, fps)
                 check_frames(filters[0]["model"], frames, "prompt" in filters[0])
                 if _interrupted():
-                    raise comfy.model_management.InterruptProcessingException("Stopped after preparing the test clip.")
+                    raise comfy.model_management.InterruptProcessingException("Stopped after preparing the video.")
             original = os.stat(src_path)
             body, (out_w, out_h, out_fps, _) = build_request(
                 (src_w, src_h, fps, frames, original.st_size), filters, resolution, encoder, compression,
@@ -665,10 +671,13 @@ class TopazVideoUpscale(io.ComfyNode):
                 and video.get_active_crop_rect() is None):
             src = video.get_stream_source()
             if isinstance(src, str) and src.lower().endswith(".mp4") and os.path.isfile(src):
-                return src
+                # Apply quarter turns locally so full renders and test clips use
+                # the same physical orientation regardless of the remote decoder.
+                if not video_clips.rotated_size(src):
+                    return src, False
         path = os.path.join(workdir, "source.mp4")
         video.save_to(path, format=Types.VideoContainer.MP4, codec=Types.VideoCodec.H264, crf=crf)
-        return path
+        return path, True
 
 
 class TopazRetrieveVideo(io.ComfyNode):

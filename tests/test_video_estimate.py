@@ -3,6 +3,8 @@ import io
 import json
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,6 +19,21 @@ from topaz_api import (TopazAPIExtension, account, duplicates, history, metadata
                        video_clips, video_jobs, video_preview)
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
+
+
+@lru_cache
+def video_bytes(width=1280, height=720, frames=120, rotation=0, fps=24, container="mp4"):
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format=container) as media:
+        stream = media.add_stream("mpeg4", rate=fps)
+        stream.codec_context.width, stream.codec_context.height = width, height
+        if rotation:
+            stream.set_display_rotation(rotation)
+        pixels = np.zeros((height, width, 3), dtype=np.uint8)
+        for _ in range(frames):
+            media.mux(stream.encode(av.VideoFrame.from_ndarray(pixels, format="rgb24")))
+        media.mux(stream.encode())
+    return buffer.getvalue()
 
 
 class Clip:
@@ -45,7 +62,7 @@ class Clip:
         return 120
 
     def save_to(self, path, **kwargs):
-        Path(path).write_bytes(b"local conversion")
+        Path(path).write_bytes(video_bytes())
 
 
 @pytest.fixture
@@ -78,7 +95,7 @@ def run(settings, **options):
 @pytest.fixture
 def render(setup):
     # Real request, upload and recovery paths with a new ID for every POST.
-    ids = iter([RID, "bc713dc8-b345-426f-bcdc-dfb731d015da", "fe61f7d7-3553-435a-bafb-1166d94ef7fd"])
+    ids = (RID if i == 0 else f"{i:08x}{RID[8:]}" for i in count())
 
     async def respond(session, method, url, **kwargs):
         if method == "POST":
@@ -98,7 +115,7 @@ def render(setup):
 
 def test_video_restart_reuses_exact_upload_with_new_name_and_limit(render, tmp_path):
     source = tmp_path / "source.mp4"
-    source.write_bytes(b"first clip")
+    source.write_bytes(video_bytes() + b"first clip")
     run(dict(render, video=Clip(str(source))))
     duplicates._recent.clear()
     video._json.reset_mock()
@@ -113,7 +130,7 @@ def test_video_restart_reuses_exact_upload_with_new_name_and_limit(render, tmp_p
     assert doc["requested"]["width"] == 2560 and doc["credits"]["estimated_max"] == 4
     video.video_upload._put.assert_awaited_once()
     # Same path, size, dimensions and frame count, different bytes.
-    renamed.write_bytes(b"other clip")
+    renamed.write_bytes(video_bytes() + b"other clip")
     assert not json.loads(run(settings)[2])["items"][0]["reused"]
     assert video.video_upload._put.await_count == 2
 
@@ -252,6 +269,13 @@ def test_delivered_timing_and_audio_are_read_from_the_saved_video(sound_clip):
     info = video_jobs.media_info(str(sound_clip))
     assert info["fps"] == 24 and info["frames"] == 6 and info["duration_seconds"] == pytest.approx(.25)
     assert info["audio_codecs"] == ("AAC", "AAC")
+
+
+def test_delivered_dimensions_follow_playback_rotation(tmp_path):
+    result = tmp_path / "result"
+    result.write_bytes(video_bytes(320, 180, 72, 90))
+    info = video_jobs.media_info(str(result))
+    assert (info["width"], info["height"]) == (180, 320)
 
 
 def test_video_sample_example_starts_with_a_capped_quote():
@@ -394,7 +418,7 @@ def test_failed_clip_never_falls_back_to_original_mp4(setup, sound_clip, monkeyp
         if failure == "encode":
             raise RuntimeError("private path")
         if failure == "unreadable":
-            return Clip()
+            return SimpleNamespace(save_to=lambda path, **kw: Path(path).write_bytes(b"broken"))
         if failure == "unchanged":
             return video
         return SimpleNamespace(save_to=lambda path, **kw: Path(path).write_bytes(sound_clip.read_bytes()))
@@ -425,7 +449,110 @@ def test_upstream_edits_disable_direct_mp4_upload(render, sound_clip, window, cr
     video_input.get_active_trim_window = lambda: window
     video_input.get_active_crop_rect = lambda: crop
     run(dict(render, video=video_input), estimate_only=True)
-    assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
+    assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(video_bytes())
+
+
+@pytest.mark.parametrize("angle", [0, 180])
+def test_mp4_without_axis_swap_keeps_direct_upload(render, tmp_path, monkeypatch, angle):
+    source = tmp_path / "landscape.mp4"
+    source.write_bytes(video_bytes(rotation=angle))
+    monkeypatch.setattr(Clip, "save_to", lambda *a, **k: pytest.fail("unexpected conversion"))
+    run(dict(render, video=Clip(str(source))))
+    assert video.video_upload._put.await_args.args[2].name == str(source)
+    assert video._json.await_args_list[0].kwargs["json"]["output"]["resolution"] == dict(width=2560, height=1440)
+
+
+@pytest.mark.parametrize("name,angle,trim,audio", [
+    ("phone.mov", 90, 0, "Copy"), ("phone.mp4", -90, 1, "Copy"), ("phone.mp4", 90, 0, "Remove"),
+])
+def test_rotated_input_matches_panel_clip_quote_and_upload(render, tmp_path, monkeypatch, name, angle, trim, audio):
+    source = tmp_path / name
+    original = video_bytes(320, 180, 72, angle, container=source.suffix[1:])
+    source.write_bytes(original)
+
+    class Phone(Clip):
+        def __init__(self, path, start_time=trim, duration=0, crop=None):
+            super().__init__(path)
+            self.start, self.duration = start_time, duration
+
+        def get_active_trim_window(self):
+            return self.start, self.duration
+
+        def get_dimensions(self):
+            return 320, 180
+
+        def get_frame_count(self):
+            return 24 * (self.duration or (3 - self.start))
+
+        def save_to(self, path, **kwargs):
+            # ComfyUI applies the rotation while transcoding.
+            Path(path).write_bytes(video_bytes(180, 320, int(self.get_frame_count())))
+
+    monkeypatch.setattr(video.InputImpl, "VideoFromFile", Phone)
+    settings = dict(render, video=Phone(str(source)), audio=audio)
+    panel = video_preview._source(name)
+    assert (panel["width"], panel["height"]) == (180, 320)
+    if name.endswith(".mp4") and not trim:
+        canvas, _, _, rotated = video_preview.preview_request(dict(settings, file=name, max_credits=0))
+        assert rotated
+        assert canvas["output"]["resolution"] == dict(width=360, height=640)
+        assert canvas["source"]["size"] == len(original)
+    sample = dict(render_range="Test clip", start_seconds=0, duration_seconds=.5)
+    for opts in ({}, {"render_range": sample}):
+        _, report, raw, _ = run(settings, estimate_only=True, **opts)
+        assert "180×320" in report and "360×640" in report
+        assert json.loads(raw)["input"]["frames"] == (12 if opts else 24 * (3 - trim))
+        _, _, custom, _ = run(settings, estimate_only=True, output_width=640, **opts)
+        assert json.loads(custom)["requested"]["height"] == 1136
+    video.video_upload._put.assert_not_awaited()
+
+    async def upload(session, url, file, offset, length, progress):
+        with av.open(io.BytesIO(file.read(length))) as media:
+            frame = next(media.decode(video=0))
+            assert (frame.width, frame.height, frame.rotation) == (180, 320, 0)
+        return 200, "etag"
+
+    video.video_upload._put.side_effect = upload
+    _, _, raw, _ = run(settings)
+    assert json.loads(raw)["requested"]["width"] == 360
+    quotes = [call.kwargs["json"] for call in video._json.await_args_list if call.args[1] == "POST"]
+    assert quotes[0] == quotes[-1]
+    assert all(q["source"]["resolution"] == dict(width=180, height=320) for q in quotes)
+    row, = history.entries(history.owner("local-test-key", "default"))
+    assert (row["width"], row["height"]) == (360, 640)
+    assert "Reused" in run(settings)[1]
+    video.video_upload._put.assert_awaited_once()
+    assert source.read_bytes() == original
+
+
+def test_converted_dimensions_and_timing_determine_limits_before_quote(render, monkeypatch):
+    monkeypatch.setattr(Clip, "save_to", lambda self, path, **kw: Path(path).write_bytes(video_bytes(180, 320, 30, fps=30)))
+    settings = dict(render, encoder="H264")
+    with pytest.raises(ValueError, match="4096"):
+        run(settings, output_width=3000)
+    video._json.assert_not_awaited()
+    _, _, raw, _ = run(settings, output_height=3000, estimate_only=True)
+    data = json.loads(raw)
+    assert data["input"]["frames"] == data["input"]["fps"] == 30
+    assert (data["requested"]["width"], data["requested"]["height"]) == (1688, 3000)
+
+
+def test_converted_frame_count_rechecks_astra_limit_before_quote(setup, monkeypatch):
+    monkeypatch.setattr(Clip, "save_to", lambda self, path, **kw: Path(path).write_bytes(video_bytes(32, 64, 451)))
+    setup["model"] = dict(model="Astra 2 (creative)", prompt="sample", creativity=0.1, sharp=0.2)
+    with pytest.raises(ValueError, match="450 frames"):
+        run(setup, estimate_only=True)
+    video._json.assert_not_awaited()
+
+
+@pytest.mark.parametrize("invalid", ["unreadable", "still rotated"])
+def test_unverified_conversion_never_uses_stale_dimensions(setup, monkeypatch, invalid):
+    data = b"broken" if invalid == "unreadable" else video_bytes(320, 180, 72, 90)
+    monkeypatch.setattr(Clip, "save_to", lambda self, path, **kw: Path(path).write_bytes(data))
+    with pytest.raises(RuntimeError, match="No video uploaded"):
+        run(setup)
+    video._json.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
 
 
 def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, tmp_path, sound_clip, monkeypatch):
@@ -436,7 +563,7 @@ def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, t
     original = sound_clip.read_bytes()
     assert video_audio.probe(sound_clip) == ("AAC", "AAC")
     settings = dict(setup, video=Clip(str(sound_clip)), audio="Remove", max_credits=5)
-    canvas, _, _ = video_preview.preview_request(dict(settings, file=sound_clip.name))
+    canvas, _, _, _ = video_preview.preview_request(dict(settings, file=sound_clip.name))
     assert canvas["source"]["size"] == len(original)
     assert canvas["output"]["audioTransfer"] == "None" and "audioCodec" not in canvas["output"]
     assert list(tmp_path.iterdir()) == [sound_clip]
@@ -469,7 +596,8 @@ def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, t
     assert set(tmp_path.iterdir()) == {sound_clip, Path(result.path)}
 
 
-def test_failed_audio_removal_never_sends_original(setup, tmp_path):
+def test_failed_audio_removal_never_sends_original(setup, tmp_path, monkeypatch):
+    monkeypatch.setattr(Clip, "save_to", lambda self, path, **kw: Path(path).write_bytes(b"broken"))
     with pytest.raises(RuntimeError, match="Could not remove audio locally"):
         run(setup, audio="Remove")
     video._json.assert_not_awaited()
@@ -492,7 +620,7 @@ def test_interrupt_audio_removal_before_quote(setup, tmp_path, sound_clip, monke
 ])
 def test_audio_options_match_on_canvas_queued_and_paid_requests(setup, sound_clip, options, transfer, codec):
     settings = dict(setup, video=Clip(str(sound_clip)), max_credits=1, **options)
-    canvas, _, audio = video_preview.preview_request(dict(settings, file=sound_clip.name))
+    canvas, _, audio, _ = video_preview.preview_request(dict(settings, file=sound_clip.name))
     assert audio == ("AAC", "AAC")
     assert canvas["output"]["audioTransfer"] == transfer and canvas["output"]["audioCodec"] == codec
     created = {"requestId": RID, "estimates": {"cost": [1, 2]}}
@@ -528,7 +656,7 @@ def test_invalid_controls_fail_before_request(setup, options):
 
 @pytest.mark.parametrize("estimate_only", [True, False])
 def test_converted_mp4_size_checked_before_quote(setup, monkeypatch, tmp_path, estimate_only):
-    monkeypatch.setattr(video.video_upload, "SIZE_LIMIT", len(b"local conversion"))
+    monkeypatch.setattr(video.video_upload, "SIZE_LIMIT", len(video_bytes()))
     with pytest.raises(ValueError, match="under 100 GB"):
         run(setup, estimate_only=estimate_only)
     video._json.assert_not_awaited()
@@ -544,9 +672,9 @@ def test_invalid_custom_size_stops_before_conversion_or_quote(setup, monkeypatch
 
 
 def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_path):
-    (tmp_path / "clip.mp4").write_bytes(b"0000ftypvideo bytes")
+    (tmp_path / "clip.mp4").write_bytes(video_bytes())
     settings = dict(setup, output_width=1920, max_credits=5)
-    body, limit, _ = video_preview.preview_request(dict(settings, file="clip.mp4"))
+    body, limit, _, _ = video_preview.preview_request(dict(settings, file="clip.mp4"))
     assert limit == 5 and body["output"]["resolution"] == dict(width=1920, height=1080)
     created = {"requestId": RID, "estimates": {"cost": [3, 5]}}
     video._json.side_effect = [
@@ -580,7 +708,8 @@ def test_changed_aspect_ratio_warns_and_uses_new_quote_for_limit(setup):
     video.video_upload._put.assert_not_awaited()
 
 
-def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, tmp_path):
+def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, tmp_path, monkeypatch):
+    monkeypatch.setattr(video_audio, "probe", lambda path: ("AAC",))
     setup["interpolation"] = dict(interpolation="Apollo", fps=48, slowmo=2, remove_duplicates=False)
     video._json.side_effect = [{"requestId": "quote", "estimates": {"cost": [5, 8]}}, {"available_credits": 7}]
     blocked, report, metadata, ui = run(setup, estimate_only=True, max_credits=6)
@@ -594,11 +723,11 @@ def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, t
     assert blocked == "blocked" and ui == {"text": (report,)}
     assert "5–8 credits" in report and "Over max_credits (6)" in report and "available credits" in report
     assert "Input: 1280×720 @ 24 fps, 120 frames, 5.00 s" in report
-    assert f"{len(b'local conversion')} bytes prepared for upload" in report
+    assert f"{len(video_bytes()):,} bytes prepared for upload" in report
     assert "2560×1440 @ 48 fps, ~480 frames, 10.00 s" in report
     assert "Audio: Copy" in report and "Check audio sync" in report
     assert [c.args[1:] for c in video._json.await_args_list] == [("POST", video.API + "/"), ("GET", account.BALANCE_API)]
-    assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
+    assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(video_bytes())
     video.video_upload._put.assert_not_awaited()
     video_jobs._download.assert_not_awaited()
     assert not list(tmp_path.iterdir())
@@ -708,7 +837,7 @@ def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_
         app = web.Application()
         app.add_routes(routes)
         url = "/topaz-api/video/estimate"
-        (tmp_path / "clip.mp4").write_bytes(b"0000ftypvideo bytes")
+        (tmp_path / "clip.mp4").write_bytes(video_bytes() + b"video bytes")
         settings = dict(setup, max_credits=1, estimate_only=False, external="ignored")
         del settings["video"]
         async with TestClient(TestServer(app)) as client:
@@ -739,6 +868,12 @@ def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_
             response = await client.post(url, json=dict(settings, file="clip.mp4", audio="Remove"))
             assert response.status == 200 and "original MP4 size" in (await response.json())["report"]
             assert video._json.await_args_list[-2].kwargs["json"]["output"]["audioTransfer"] == "None"
+            video.video_upload._put.assert_not_awaited()
+            (tmp_path / "portrait.mp4").write_bytes(video_bytes(320, 180, 72, 90))
+            video._json.side_effect = [{"estimates": {"cost": [1, 1]}}, {"available_credits": 10}]
+            response = await client.post(url, json=dict(settings, file="portrait.mp4"))
+            report = (await response.json())["report"]
+            assert "360×640" in report and "original MP4 size" in report and "estimate_only" in report
             video.video_upload._put.assert_not_awaited()
             video._json.side_effect = video_preview.TopazHTTPError("POST", "/video/", 401, "sensitive error")
             response = await client.post(url, json=dict(settings, file="clip.mp4"))

@@ -8,9 +8,10 @@ from aiohttp.test_utils import TestServer
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
+from topaz_api.client import _https, _json
 from topaz_api.video import (ENCODER_MAX_SIDE, ENCODERS, GENERATIVE, GENERATIVE_INTERPOLATION,
-                                    INTERPOLATION, MODEL_IDS, MODEL_KIND, MODEL_MAX_SIDE, NO_UPSCALE, PRECISION_FIELDS,
-                                    RESOLUTIONS, _https, _json, _model_guide, build_filters, build_request, target_size)
+                             INTERPOLATION, MODEL_IDS, MODEL_KIND, MODEL_MAX_SIDE, NO_UPSCALE, PRECISION_FIELDS,
+                             RESOLUTIONS, _model_guide, build_filters, build_request, target_size)
 
 sizes = st.integers(64, 8192)
 unit = st.floats(0, 1)

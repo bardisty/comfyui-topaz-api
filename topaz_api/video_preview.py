@@ -13,6 +13,7 @@ from comfy_api.latest import InputImpl
 from .client import TopazHTTPError, api_key
 from .video import (ENCODERS, INTERPOLATION, MODEL_IDS, NO_UPSCALE, build_request, check_frames, check_interpolation,
                     check_limit, estimate_report, output_size, output_timing, video_info)
+from .video_upload import UploadSizeError
 
 FORMATS = {".mp4": "mov", ".mov": "mov", ".m4v": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi"}
 
@@ -126,6 +127,8 @@ async def preview(request):
         raise web.HTTPUnsupportedMediaType()
     try:
         body, limit = await asyncio.to_thread(preview_request, await request.json())
+    except UploadSizeError as exc:
+        return web.json_response({"error": str(exc)}, status=400)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RuntimeError):
         return web.json_response({"error": "Check the MP4 and settings, or run with estimate_only on for details."},
                                  status=400)

@@ -115,12 +115,12 @@ This screenshot uses sample job data. The report shows the delivered size, credi
 
 *With these settings, a 1280 × 720 clip becomes 2560 × 1440 at its original frame rate. No separate Save Video node is needed.*
 
-1. Choose a short MP4 under 500 MB in **Load Video**, or use **Create Video**. Connect `VIDEO` to **Topaz API: Video Upscale (own key)** under **Topaz API → Video**.
+1. Choose a short MP4 in **Load Video**, or use **Create Video**. Connect `VIDEO` to **Topaz API: Video Upscale (own key)** under **Topaz API → Video**.
 2. Select **Proteus** in the model menu, or click [**Help me choose a model**](#models) → **Clean up everyday footage** → **Apply model**. Choose **2x source** and leave `parameters` on **Auto** and `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**.
 3. Compare **Source** and **Expected** in [Video info](#video-info). Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
-**If the run stops, keep the request ID.** Video Upscale shows it on the node and logs it before accepting the job. [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
+**If the run stops, keep the request ID.** Video Upscale shows it on the node and logs it before accepting the job. Once Topaz starts processing, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
 
 ### Video info
 
@@ -279,8 +279,14 @@ These rates were checked in December 2026. Topaz's Proteus example uses H.265 wi
 
 For a shorter test, **5 seconds at 24 fps** gives 120 frames. Both Starlight models above estimate **5 credits at 1080p** or **11 at 4K**. Topaz says [Fast 3](https://developer.topazlabs.com/video-models/upscaling-and-enhancement/generative/starlight-fast-3) can render 10 seconds at 1080p in under 40 seconds. Allow extra time for transfers and queueing.
 
-- Use a clip **under 500 MB**. The node supports single-part uploads only. For other formats, the size of the converted MP4 counts.
+- Topaz requires the [MP4 prepared for upload](https://developer.topazlabs.com/reference/video/create-request/create-video-request) to be **under 100 GB**. The node checks the size before requesting a quote. For other formats and generated video, the converted MP4 counts.
 - Starlight 2.7 and H.264 each cap the output at **4096 pixels per side**. The node checks these limits and Astra 2's frame count before upload.
+
+### Large video uploads
+
+**You don't need to split the clip.** Video Upscale streams the MP4 to the [upload URLs Topaz provides](https://developer.topazlabs.com/reference/video/accept-request/accept-and-upload-video-request). For example, if Topaz returns three URLs for a 1.2 GB file, the node sends 500 MB, 500 MB and 200 MB in order. A short clip over 500 MB can still use a single URL.
+
+During upload, the progress bar tracks bytes sent. If a connection drops or storage returns a temporary error, the node retries only the affected part, up to three attempts in the same run. The ComfyUI log shows the request ID and part number.
 
 ## Stopping and recovering jobs
 
@@ -307,7 +313,9 @@ The node requests cancellation if you stop while waiting for processing, the wai
 2. Choose a recent request by time and output size, or paste the Topaz request ID from the original node, report or ComfyUI log into `request_id`. The ComfyUI prompt ID is a different ID.
 3. Run the workflow. The node waits if Topaz is still processing, then saves the original MP4 or MOV under `filename_prefix` (default `video/topaz`). It returns `video` and `report` and shows a preview. To download another copy, change the prefix and run again.
 
-Both video nodes retry temporary status and download errors. **Stop** and the three-hour processing timeout end the local wait. The original job can still finish and incur charges. To cancel it, check Topaz. Retrieve Video only checks status and downloads the result. It cannot finish an interrupted upload, accept a quote or restart a failed or canceled job.
+**If the upload stops**, check the request in Topaz before running again. Topaz may already have reserved credits. Retrieve Video cannot resume a partial upload, accept a quote or restart a failed or canceled job.
+
+**During processing**, both video nodes retry temporary status and download errors. **Stop** and the three-hour processing timeout end the local wait. The original job can still finish and incur charges. To cancel it, check Topaz.
 
 Download the result promptly. Topaz [normally provides a seven-day download link](https://developer.topazlabs.com/reference/video/get-request-status/get-video-request-status). Checking again doesn't renew an expired link.
 
@@ -325,7 +333,7 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | **Estimate credits** is disabled | Connect an MP4 directly from **Load Video** and let the file finish loading. For other inputs or connected settings, turn on `estimate_only` and run. |
 | I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |
 | Retrieve Video can't find my request | Check that it's a Topaz video request ID and that the configured key belongs to the original account. Check Topaz for unfinished uploads, failed jobs or expired files. |
-| Topaz requests a multipart upload | Trim the clip or export a smaller MP4. For inputs the node converts, increasing `upload_crf` can reduce file size at the cost of quality. |
+| A [multipart upload](#large-video-uploads) failed | Check the request ID in Topaz before running again. If processing started, use [Retrieve Video](#recovering-video-jobs). Otherwise, check your connection and make sure the MP4 stayed unchanged during upload. |
 | My video finished but won't preview | Open the saved file in a player that supports its codec. Try H.264 for future MP4 exports. Re-running just to change the codec can cost credits. |
 | ComfyUI crashed or I was charged without a result | Check the [recovery steps](#stopping-and-recovering-jobs) before running again. Keep the job ID for support. |
 

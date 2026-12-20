@@ -22,6 +22,7 @@ from comfy_api.latest import io
 from . import history
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key
 from .dimensions import custom_size, size_inputs
+from .transparency import apply_alpha, fill_hidden, source_alpha
 
 API = "https://api.topazlabs.com/image/v1"
 # Allow for queueing in addition to Topaz's processing limits (up to ~90 minutes).
@@ -96,8 +97,8 @@ async def _claim(key, fields, index, data):
 
 
 def plan_batch(shape, model, scale, max_credits, output_width=0, output_height=0):
-    if len(shape) != 4 or shape[3] != 3 or min(shape) < 1:
-        raise ValueError("Topaz requires a nonempty RGB image batch (B, H, W, 3).")
+    if len(shape) != 4 or shape[3] not in (3, 4) or min(shape) < 1:
+        raise ValueError("Topaz requires a nonempty RGB or RGBA image batch (B, H, W, 3 or 4).")
     if model not in MP_PER_CREDIT or type(scale) is not int or not 1 <= scale <= 6:
         raise ValueError("Choose a supported Topaz image model and an integer scale from 1 to 6.")
     if type(max_credits) is not int or max_credits < 0:
@@ -144,10 +145,12 @@ def request_fields(model, width, height, *, crop_to_fill=False):
     return "/enhance-gen/async", fields
 
 
-def _png(frame):
-    pixels = frame.detach().float().cpu().numpy()
+def _png(frame, alpha=None):
+    pixels = frame.detach().float().cpu().numpy()[..., :3]
+    colors = np.rint(pixels.clip(0, 1) * 255).astype(np.uint8)
+    rgb = Image.fromarray(colors) if alpha is None else fill_hidden(colors, alpha)
     buffer = BytesIO()
-    Image.fromarray(np.rint(pixels.clip(0, 1) * 255).astype(np.uint8)).save(buffer, format="PNG")
+    rgb.save(buffer, format="PNG")
     return buffer.getvalue()
 
 
@@ -308,6 +311,11 @@ async def _download(api, storage, pid):
             with Image.open(BytesIO(data)) as img:
                 if max(img.size) > MAX_SIDE or img.width * img.height > MAX_PIXELS:
                     raise RuntimeError(f"Topaz {pid} returned an unsafe image size: {img.size}.")
+                # Retrieve Image also accepts IDs from outside this pack. Keep
+                # native transparency, including palette PNGs with a tRNS chunk.
+                if "A" in img.getbands() or "transparency" in img.info:
+                    rgba = np.asarray(img.convert("RGBA"))
+                    return rgba if rgba[..., 3].min() < 255 else rgba[..., :3]
                 return np.asarray(img.convert("RGB"))
         except Image.DecompressionBombError:
             raise RuntimeError(f"Topaz {pid} exceeds Pillow's image safety limit.") from None
@@ -318,14 +326,25 @@ async def _download(api, storage, pid):
             await asyncio.sleep(2 ** attempt)
 
 
-def _add_image(output, pixels, index, batch):
+def _add_image(output, pixels, index, batch, alpha, crop):
     # Keep the delivered pixels even if Topaz rounded the requested dimensions.
-    if output is None:
-        output = np.empty((batch, *pixels.shape), dtype=np.float32)
-    elif pixels.shape != output.shape[1:]:
+    if output is not None and pixels.shape[:2] != output.shape[1:3]:
         raise RuntimeError(f"Cannot batch {pixels.shape[1]}×{pixels.shape[0]} with {output.shape[2]}×{output.shape[1]}. "
                            "Retrieve images of different sizes separately.")
-    np.divide(pixels, 255, out=output[index], dtype=np.float32)
+    channels = 4 if alpha is not None else pixels.shape[2]
+    if output is None:
+        output = np.empty((batch, *pixels.shape[:2], channels), dtype=np.float32)
+    elif channels > output.shape[3]:
+        # A later process ID may be the first transparent image in the batch.
+        rgba = np.empty((*output.shape[:3], 4), dtype=np.float32)
+        rgba[:index, ..., :3] = output[:index]
+        rgba[:index, ..., 3] = 1
+        output = rgba
+    np.divide(pixels, 255, out=output[index, ..., :pixels.shape[2]], dtype=np.float32)
+    if alpha is not None:
+        apply_alpha(output[index, ..., 3], alpha[index], crop)
+    elif channels < output.shape[3]:
+        output[index, ..., 3] = 1
     return output
 
 
@@ -340,9 +359,9 @@ class TopazImageUpscale(io.ComfyNode):
             display_name="Topaz API: Image Upscale (own key)",
             category="Topaz API/Image",
             search_aliases=["topaz", "gigapixel", "upscale", "standard", "wonder", "bloom", "super resolution",
-                            "restore photo"],
-            description="Upscale an RGB image or batch with your own Topaz key. Each new job uses Topaz credits. "
-                        "Connect the image output to Preview Image, Save Image or another node.",
+                            "restore photo", "transparent PNG", "alpha"],
+            description="Upscale an image or batch with your own Topaz key. Each new job uses Topaz credits. "
+                        "For transparency, connect both IMAGE and MASK from Load Image. Save Image keeps the alpha.",
             inputs=[
                 io.Image.Input("image"),
                 io.DynamicCombo.Input("model", options=[
@@ -370,13 +389,16 @@ class TopazImageUpscale(io.ComfyNode):
                                  label_on="crop", label_off="letterbox",
                                  tooltip="When both output dimensions are set and the aspect ratio changes, "
                                          "crop the edges to fill the frame. Off keeps the whole image with padding."),
+                io.Mask.Input("mask", optional=True,
+                              tooltip="Connect MASK from Load Image to keep transparency. White is transparent. "
+                                      "Use one mask or one per image. Leave disconnected for RGBA input."),
             ],
             outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report")],
         )
 
     @classmethod
     async def execute(cls, image, model, scale, max_credits=0, output_width=0, output_height=0,
-                      crop_to_fill=False) -> io.NodeOutput:
+                      crop_to_fill=False, mask=None) -> io.NodeOutput:
         import torch
 
         name = model["model"]
@@ -384,6 +406,7 @@ class TopazImageUpscale(io.ComfyNode):
         if type(crop_to_fill) is not bool:
             raise ValueError("crop_to_fill must be a boolean.")
         batch, h, w, _ = image.shape
+        alpha = source_alpha(mask, batch, image)
         # Leave the recovery fingerprint unchanged when no crop is needed.
         crop = crop_to_fill and output_width > 0 and output_height > 0 and width * h != height * w
         endpoint, fields = request_fields(model, width, height, crop_to_fill=crop)
@@ -397,7 +420,7 @@ class TopazImageUpscale(io.ComfyNode):
             for index, frame in enumerate(image):
                 try:
                     _check_interrupt()
-                    data = _png(frame)
+                    data = _png(frame, None if alpha is None else alpha[index])
                     async with _claim(key, fields, index, data) as job:
                         remaining = None
                         new = not job.pid
@@ -423,7 +446,8 @@ class TopazImageUpscale(io.ComfyNode):
                     await entry.update("complete", credits=cost, size=(ow, oh))
                     if index == 0 and (ow, oh) != (width, height):
                         warnings.append(f"WARNING Requested {width}×{height}, received {ow}×{oh}.")
-                    output = _add_image(output, pixels, index, batch)
+                    # Existing RGB workflows keep three channels. Input alpha stays local.
+                    output = _add_image(output, pixels[..., :3], index, batch, alpha, crop)
                     progress.update_absolute((index + 1) * 100)
                 except BaseException as exc:
                     detail = (f"Topaz image {index + 1}/{batch}. Process IDs: {', '.join(ids) or 'none confirmed'}. "
@@ -443,6 +467,8 @@ class TopazImageUpscale(io.ComfyNode):
         ]
         if reused:
             lines.append(f"Reused {reused} of {batch}. Credits above include previous runs.")
+        if alpha is not None:
+            lines.append("RGBA. Reconnect the original mask in Retrieve Image to restore transparency.")
         report = "\n".join([*lines, *warnings, *ids])
         return io.NodeOutput(torch.from_numpy(output), report, ui={"text": (report,)})
 
@@ -486,22 +512,31 @@ class TopazRetrieveImage(io.ComfyNode):
             node_id="TopazAPIRetrieveImage",
             display_name="Topaz API: Retrieve Image (own key)",
             category="Topaz API/Image",
-            search_aliases=["topaz", "recover", "resume", "download", "process ID"],
+            search_aliases=["topaz", "recover", "resume", "download", "process ID", "transparent PNG", "alpha"],
             description="Wait for an existing Topaz image job and return its result. No new upload or paid job. "
-                        "Connect Preview Image or Save Image. Stop only ends the local wait.",
+                        "Reconnect the original mask for transparency. Stop only ends the local wait.",
             inputs=[
                 io.String.Input("process_id", default="", multiline=True,
                                 tooltip="Topaz image process ID from Job history, Image Upscale or the ComfyUI log. "
                                         "For a same-size batch, paste one ID per line in the desired order."),
+                io.Mask.Input("mask", optional=True,
+                              tooltip="Restore transparency locally with the original MASK from Load Image. "
+                                      "Use one mask or one per process ID, in the same order."),
+                io.Boolean.Input("crop_to_fill", default=False, optional=True, advanced=True,
+                                 label_on="crop", label_off="letterbox",
+                                 tooltip="For the mask only. Match the crop setting used in Image Upscale."),
             ],
             outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report")],
         )
 
     @classmethod
-    async def execute(cls, process_id) -> io.NodeOutput:
+    async def execute(cls, process_id, mask=None, crop_to_fill=False) -> io.NodeOutput:
         import torch
 
         ids = _process_ids(process_id)
+        if type(crop_to_fill) is not bool:
+            raise ValueError("crop_to_fill must be a boolean.")
+        alpha = source_alpha(mask, len(ids))
         key = api_key()
         progress = comfy.utils.ProgressBar(len(ids) * 100)
         output = None
@@ -513,6 +548,8 @@ class TopazRetrieveImage(io.ComfyNode):
                 # Repeated frames keep their position. Download and count each original job once.
                 if pid in positions:
                     output[index] = output[positions[pid]]
+                    if alpha is not None:
+                        apply_alpha(output[index, ..., 3], alpha[index], crop_to_fill)
                     progress.update_absolute((index + 1) * 100)
                     continue
                 entry = await history.record(key, "image", pid, new=False)
@@ -520,7 +557,7 @@ class TopazRetrieveImage(io.ComfyNode):
                     pixels, cost = await _retrieve(api, storage, pid, progress, index, entry)
                     height, width, _ = pixels.shape
                     await entry.update("complete", credits=cost, size=(width, height))
-                    output = _add_image(output, pixels, index, len(ids))
+                    output = _add_image(output, pixels, index, len(ids), alpha, crop_to_fill)
                 except MemoryError:
                     raise RuntimeError("Not enough memory for this image batch. Retrieve fewer IDs at a time.") from None
                 except RuntimeError as exc:
@@ -530,10 +567,15 @@ class TopazRetrieveImage(io.ComfyNode):
                 costs.append(cost)
                 progress.update_absolute((index + 1) * 100)
 
-        report = "\n".join([
+        lines = [
             f"Retrieved {len(ids)} {'image' if len(ids) == 1 else 'images'} at {width}×{height}. No new job submitted.",
-            f"Original Topaz credits: {_reported(costs)}", *ids,
-        ])
+            f"Original Topaz credits: {_reported(costs)}",
+        ]
+        if alpha is not None:
+            lines.append("RGBA. Applied the connected mask locally.")
+        elif output.shape[3] == 4:
+            lines.append("RGBA. Kept transparency from the downloaded image.")
+        report = "\n".join([*lines, *ids])
         return io.NodeOutput(torch.from_numpy(output), report, ui={"text": (report,)})
 
 

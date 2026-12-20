@@ -8,7 +8,7 @@
       "id": 1,
       "type": "Note",
       "pos": [50, 170],
-      "size": [320, 218],
+      "size": [320, 260],
       "flags": {},
       "order": 0,
       "mode": 0,
@@ -16,7 +16,7 @@
       "outputs": [],
       "title": "Recover existing images",
       "properties": {},
-      "widgets_values": ["Paste a Topaz image process ID from Job history, the original report or the ComfyUI log. For a batch, paste one ID per line in the order you want. All images must have the same dimensions.\n\nRun to preview. Connect Save Image to keep a copy. Retrieval starts no new paid job. The original job can still use Topaz credits."],
+      "widgets_values": ["Paste a Topaz image process ID from Job history, the report or the ComfyUI log. For a same-size batch, use one ID per line.\n\nFor transparency, connect the original MASK and match the crop setting in Image Upscale.\n\nRun to preview. Connect Save Image to keep a copy. Retrieval starts no new paid job. The original job can still use Topaz credits."],
       "color": "#432",
       "bgcolor": "#653"
     },
@@ -28,7 +28,9 @@
       "flags": {},
       "order": 1,
       "mode": 0,
-      "inputs": [],
+      "inputs": [
+        {"name": "mask", "type": "MASK", "link": null, "shape": 7}
+      ],
       "outputs": [
         {"name": "image", "type": "IMAGE", "links": [1]},
         {"name": "report", "type": "STRING", "links": null}
@@ -37,9 +39,10 @@
         "Node name for S&R": "TopazAPIRetrieveImage",
         "cnr_id": "topaz-api"
       },
-      "widgets_values": [""],
+      "widgets_values": ["", false],
       "widgets_values_named": {
-        "process_id": ""
+        "process_id": "",
+        "crop_to_fill": false
       }
     },
     {

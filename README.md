@@ -21,7 +21,7 @@ Upscale a photo or video to a [custom size](#custom-output-dimensions), restore 
 | | [Image Upscale](#topaz-api-image-upscale) | [Video Upscale](#topaz-api-video-upscale) |
 | --- | --- | --- |
 | Before you run | Local estimate and optional batch limit | [Preview video settings](#video-info) locally, [estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
-| Output | RGB images. Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
+| Output | RGB or [RGBA images](#keeping-transparency). Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
 | If you stop | Requests cancellation while waiting for processing | Stops locally. [Review cancellation](#canceling-a-video-job) to see the cost of stopping the Topaz job. |
 | After a restart | Open [Retrieve Image](#recovering-image-jobs) for a single image or batch, or download a PNG from history. | Open [Retrieve Video](#recovering-video-jobs) from history to finish a download. |
 
@@ -95,7 +95,7 @@ To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disa
 
 1. Choose one still image in **Load Image**. Connect it to **Topaz API: Image Upscale (own key)** under **Topaz API → Image**. You can also connect **VAE Decode**.
 2. Start with **Standard 2**, `scale` **2** and `max_credits` **1**. Check the output size and estimated credits on the node. If it says **Over limit**, reduce the scale or choose a smaller image.
-3. Connect `image` to **Save Image** or **Preview Image** and run the workflow. **Even a preview spends credits** for each new job. The Topaz node returns an RGB batch in input order without saving a separate file.
+3. Connect `image` to **Save Image** or **Preview Image** and run the workflow. **Even a preview spends credits** for each new job. The Topaz node returns images in input order without saving a separate file.
 
 Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension. For a specific size in pixels, set [custom output dimensions](#custom-output-dimensions).
 
@@ -107,6 +107,16 @@ Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the ori
 This screenshot uses sample job data. The report shows the delivered size, credits reported by Topaz when available, the original estimate and a process ID for each image. Save the IDs if you need to [recover a job](#recovering-image-jobs). Reused jobs include their original credit amounts.
 
 </details>
+
+### Keeping transparency
+
+[Open the transparent PNG workflow](example_workflows/image-transparent.json) or connect **both outputs** of **Load Image** to **Image Upscale**. Connect `IMAGE` to `image` and `MASK` to `mask`. Send the result straight to **Save Image** for a transparent PNG.
+
+- If another node already supplies an **RGBA** image, leave `mask` disconnected. Use **Split Image with Alpha** after upscaling if the next node needs separate RGB and mask inputs.
+- For a batch, use one mask for all images or one per image in the same order. Masks must match the source dimensions. White means transparent, black means opaque and gray keeps partial transparency.
+- The node uploads RGB and resizes the original alpha locally to the delivered size. [Custom sizes](#custom-output-dimensions) use transparent padding or a centered crop. Models can change the subject's outline, so check fine edges such as hair.
+
+**Keep the original mask for [recovery](#recovering-image-jobs).** Job history stores no masks. **Download PNG** gives you the file from Topaz without the local transparency.
 
 ## Topaz API: Video Upscale
 
@@ -171,14 +181,15 @@ On **Image Upscale** and **Video Upscale**, setting either `output_width` or `ou
 
 Find the [example workflows](example_workflows/) in ComfyUI's [Workflow Templates](https://docs.comfy.org/interface/features/template) or open a link below and choose **Download raw file** on GitHub. Drag the JSON file onto the canvas and select your own input.
 
-**Opening a workflow is free.** The three Image Upscale examples submit paid jobs with limits for one 1024 × 1024 image. The four Video Upscale examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack. The two retrieval examples only use existing jobs.
+**Opening a workflow is free.** The four Image Upscale examples submit paid jobs with limits for one 1024 × 1024 image. The four Video Upscale examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack. The two retrieval examples only use existing jobs.
 
 | Image workflow | Use it for | Starting settings |
 | --- | --- | --- |
 | [Standard 2](example_workflows/image-standard.json) | Enlarge a photo or graphic while keeping the original detail | 2×, `max_credits` **1**. Adjust sharpening, denoising or compression repair as needed. |
+| [Transparent PNG](example_workflows/image-transparent.json) | Keep the transparent background of a logo or cutout | Standard 2, 2×, `max_credits` **1**. Both image and mask are connected. |
 | [Wonder 4](example_workflows/image-wonder.json) | Restore a damaged photo or recover faces automatically | 2×, `max_credits` **1**. Inspect faces closely after restoration. |
 | [Bloom 2](example_workflows/image-bloom.json) | Add texture to AI artwork or an illustration | 2×, `max_credits` **3**. Replace the watercolor prompt or clear it for automatic guidance. |
-| [Retrieve Image](example_workflows/retrieve-image.json) | [Recover one image or a batch](#recovering-image-jobs) | Paste process IDs to preview existing results. No source image needed. |
+| [Retrieve Image](example_workflows/retrieve-image.json) | [Recover one image or a batch](#recovering-image-jobs) | Paste process IDs to preview existing results. Reconnect the original mask for transparency. |
 
 | Video workflow | Use it for | Starting settings |
 | --- | --- | --- |
@@ -284,7 +295,7 @@ At execution, the node checks actual input dimensions and the full batch count, 
 
 </details>
 
-The node transfers **8-bit RGB PNGs** and doesn't preserve transparency. Output is limited to 32,000 pixels per side and 256 MP, or less if Pillow's image safety limit is lower (about 179 MP by default). The node keeps the delivered pixels and flags any size difference in the report. All images in an output batch must have matching dimensions.
+The node transfers **8-bit RGB PNGs** and handles [transparency](#keeping-transparency) locally. Output is limited to 32,000 pixels per side and 256 MP, or less if Pillow's image safety limit is lower (about 179 MP by default). The node keeps the delivered pixels and flags any size difference in the report. All images in an output batch must have matching dimensions.
 
 ### Video Upscale
 
@@ -338,6 +349,8 @@ The host keeps the latest **500 jobs for up to 30 days** per ComfyUI profile and
 2. If the job is missing from history, load the [Retrieve Image workflow](example_workflows/retrieve-image.json) and paste the Topaz process ID from the original report or ComfyUI log into `process_id`. For a batch, paste one ID per line or separate them with commas. This also works with history disabled.
 3. Run the separate workflow to preview the results. Connect **Save Image** to keep a copy or use the `image` output in another workflow. The report lists the IDs and original credits when available.
 
+**To restore transparency**, connect the original **Load Image** `MASK` to `mask` on **Retrieve Image**. For RGBA sources, get the mask from **Split Image with Alpha**. Match the original `crop_to_fill` setting in the advanced controls. You can change the mask here without paying for another upscale. With no mask connected, Retrieve Image keeps any transparency already in the downloaded PNG.
+
 <img src="docs/images/image-recovery.png" width="760" alt="Sample history with two images selected for recovery. The first selected image is complete and the second is still processing.">
 
 All images in a batch must have the same **delivered dimensions**. If a job failed, was canceled or expired, remove its ID and retrieve the others. Retrieve Image never uploads, resubmits or cancels a job. **Stop** and the three-hour wait limit per image only end the local wait. The original job can still finish and incur charges.
@@ -347,7 +360,7 @@ If a batch stopped before every image received an ID, only the submitted jobs ca
 <details>
 <summary>When can an image retry cost credits?</summary>
 
-The node stores up to 4,096 process IDs for six days in memory. Restarting ComfyUI, losing a cached ID or changing an input can cause a new paid submission. If Topaz reports a job is gone, the node forgets its ID and stops before submitting a replacement. An identical concurrent request waits for the first one.
+The node stores up to 4,096 process IDs for six days in memory. Restarting ComfyUI, losing a cached ID or changing an input can cause a new paid submission. Changing the mask in Image Upscale can change which colors get uploaded, so use Retrieve Image for mask adjustments. If Topaz reports a job is gone, the node forgets its ID and stops before submitting a replacement. An identical concurrent request waits for the first one.
 
 The node requests cancellation if you stop while waiting for processing, the wait reaches three hours per image or Topaz quotes more than the remaining limit. Check the ComfyUI log for confirmation. Topaz may decline cancellation or charge for work already done.
 

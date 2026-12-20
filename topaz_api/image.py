@@ -480,7 +480,8 @@ class TopazRetrieveImage(io.ComfyNode):
                                         "For a same-size batch, paste one ID per line in the desired order."),
                 io.Mask.Input("mask", optional=True,
                               tooltip="Restore transparency locally with the original MASK from Load Image. "
-                                      "Use one mask or one per process ID, in the same order."),
+                                      "Use one mask or one per process ID, in the same order. "
+                                      "The 64×64 placeholder is ignored when all masks are blank."),
                 io.Boolean.Input("crop_to_fill", default=False, optional=True, advanced=True,
                                  label_on="crop", label_off="letterbox",
                                  tooltip="For the mask only. Match the crop setting used in Image Upscale."),

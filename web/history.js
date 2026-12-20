@@ -38,12 +38,43 @@ export function matches(job, text, kind, status) {
   return query.split(/\s+/).every(word => haystack.includes(word));
 }
 
-// Load a separate workflow with exactly one unpaid node. The user decides when to run it.
+// Recovery opens in its own workflow. Only the user can queue it.
 export function openVideo(app, id) {
   if (!UUID.test(id)) throw new Error();
   return app.loadApiJson({
     1: { class_type: "TopazAPIRetrieveVideo", inputs: { request_id: id, filename_prefix: "video/topaz" } },
   }, "Retrieve " + id.slice(0, 8));
+}
+
+export function openImages(app, ids) {
+  if (!ids.length || ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id))) throw new Error();
+  const value = ids.join("\n");
+  // Leave room for the toolbar and an actual preview when importing from a panned workflow.
+  return app.loadGraphData({
+    version: 0.4, last_node_id: 2, last_link_id: 1, config: {}, groups: [],
+    extra: { ds: { scale: 1, offset: [0, 0] } },
+    nodes: [
+      {
+        id: 1, type: "TopazAPIRetrieveImage", pos: [140, 175], size: [430, 200], flags: {}, order: 0, mode: 0,
+        inputs: [], outputs: [{ name: "image", type: "IMAGE", links: [1] }, { name: "report", type: "STRING", links: null }],
+        properties: { cnr_id: "topaz-api" }, widgets_values: [value], widgets_values_named: { process_id: value },
+      },
+      {
+        id: 2, type: "PreviewImage", pos: [660, 175], size: [320, 320], flags: {}, order: 1, mode: 0,
+        inputs: [{ name: "images", type: "IMAGE", link: 1 }], outputs: [], properties: {}, widgets_values: [],
+      },
+    ],
+    links: [[1, 1, 0, 2, 0, "IMAGE"]],
+  }, true, true, "Retrieve " + ids[0].slice(0, 8));
+}
+
+function canRetrieveImage(job) {
+  return job.kind === "image" && ["pending", "queued", "processing", "complete"].includes(job.status);
+}
+
+function labelSelection(pick, position) {
+  pick.textContent = position ? "Deselect #" + position : "Select for batch";
+  pick.setAttribute("aria-pressed", String(!!position));
 }
 
 function element(tag, text = "", className = "") {
@@ -104,10 +135,17 @@ function details(job, panel) {
       actions.append(button("Review cancellation…", () => reviewCancellation(job.id, false, panel.reload)));
     }
     if (group(job) !== "stopped" && !expired(job) && !["requested", "accepted", "canceling"].includes(job.status)) {
-      actions.append(button("Open Retrieve Video", () => panel.retrieve(job.id)));
+      actions.append(button("Open Retrieve Video", () => panel.retrieve("video", [job.id])));
     }
-  } else if (job.status === "complete") {
-    actions.append(button("Download PNG", () => panel.request({ action: "download", seq: job.seq }, job.id)));
+  } else if (canRetrieveImage(job)) {
+    actions.append(button("Open Retrieve Image", () => panel.retrieve("image", [job.id])));
+    if (job.status === "complete") {
+      actions.append(button("Download PNG", () => panel.request({ action: "download", seq: job.seq }, job.id)));
+    }
+    const pick = button("", () => panel.toggle(job.seq));
+    labelSelection(pick, [...panel.selected].indexOf(job.seq) + 1);
+    pick.className = "pick";
+    actions.append(pick);
   }
   const remove = button("Remove…", () => panel.confirm([job.seq]));
   remove.className = "remove";
@@ -133,8 +171,37 @@ function showHistory() {
   const list = find(".jobs"), search = find("input"), kind = find(".kind"), status = find(".status");
   const controller = new AbortController();
   let jobs = [], limit = pageSize, busy = false;
+  const selected = new Set();
   const say = message => { find(".notice").textContent = message; };
   const reload = () => request({ action: "list" });
+
+  function updateSelection() {
+    const active = new Map(jobs.filter(canRetrieveImage).map(job => [job.seq, job]));
+    for (const seq of selected) if (!active.has(seq)) selected.delete(seq);
+    const order = [...selected];
+    for (const row of list.querySelectorAll("details")) {
+      const position = order.indexOf(Number(row.dataset.seq)) + 1;
+      row.classList.toggle("selected", !!position);
+      const pick = row.querySelector(".pick");
+      if (pick) labelSelection(pick, position);
+    }
+    const batch = find(".batch");
+    batch.replaceChildren();
+    if (!selected.size) return;
+    const images = order.map(seq => active.get(seq));
+    const delivered = new Set(images.filter(j => j.delivered_width).map(j => size(j.delivered_width, j.delivered_height)));
+    const open = button("Open batch (" + images.length + ")", () => retrieve("image", images.map(j => j.id)));
+    open.disabled = delivered.size > 1;
+    const note = open.disabled ? "Delivered sizes differ. Select matching images." :
+      "Images must match in size. Selection order sets batch order.";
+    batch.append(element("span", note), button("Clear selection", () => { selected.clear(); updateSelection(); }), open);
+  }
+
+  function toggle(seq) {
+    if (selected.has(seq)) selected.delete(seq);
+    else selected.add(seq);
+    updateSelection();
+  }
 
   function render() {
     const opened = new Set([...list.querySelectorAll("details[open]")].map(row => row.dataset.seq));
@@ -152,7 +219,7 @@ function showHistory() {
       row.append(summary(job));
       row.ontoggle = () => {
         if (row.open && !row.querySelector("section")) {
-          row.append(details(job, { say, request, reload, retrieve, confirm }));
+          row.append(details(job, { say, request, reload, retrieve, confirm, selected, toggle }));
         }
       };
       row.open = opened.has(row.dataset.seq);
@@ -166,6 +233,7 @@ function showHistory() {
       }));
     }
     list.scrollTop = scroll;
+    updateSelection();
     find(".clear").disabled = busy || !jobs.length;
   }
 
@@ -185,13 +253,16 @@ function showHistory() {
     keep.focus();
   }
 
-  async function retrieve(id) {
+  async function retrieve(media, ids) {
     if (busy) return;
     try {
-      if (await openVideo(window.comfyAPI.app.app, id) === false) throw new Error();
+      const { app } = window.comfyAPI.app;
+      const loaded = media === "image" ? await openImages(app, ids) : await openVideo(app, ids[0]);
+      if (loaded === false) throw new Error();
       dialog.close();
     } catch {
-      say("Couldn't open Retrieve Video. Copy the ID and paste it into a separate Retrieve Video workflow.");
+      const name = media === "image" ? "Retrieve Image" : "Retrieve Video";
+      say("Couldn't open " + name + ". Copy the ID into a separate " + name + " workflow.");
     }
   }
 
@@ -297,6 +368,11 @@ const markup = `
     .topaz-history .state.complete::before { background:#39b67f }
     .topaz-history .state.active::before { background:#58a6ec }
     .topaz-history details[open] { background:#8881 }
+    .topaz-history details.selected { box-shadow:inset 3px 0 #58a6ec }
+    .topaz-history .pick[aria-pressed=true] { border-color:#58a6ec; background:#58a6ec30 }
+    .topaz-history .batch:not(:empty) { display:flex; gap:8px; align-items:center; flex-wrap:wrap;
+      font-size:13px; margin:12px 0 }
+    .topaz-history .batch span { flex:1 1 220px }
     .topaz-history section { padding:0 10px 14px }
     .topaz-history .identifier { flex-wrap:wrap; user-select:text; font-size:13px }
     .topaz-history dl { display:grid; grid-template-columns:auto 1fr; gap:4px 16px; margin:12px 0 16px; align-items:baseline }
@@ -328,6 +404,7 @@ const markup = `
       <select class="status" aria-label="Status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="stopped">Stopped or expired</option></select>
     </div>
     <div class="jobs"></div>
+    <div class="batch"></div>
     <footer>
       <span class="count"></span>
       <button type="button" class="clear" disabled>Clear history…</button>

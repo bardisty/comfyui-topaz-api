@@ -37,7 +37,7 @@ test("the Help command and non-serialized node buttons check only on demand", as
   };
   assert.deepEqual(extension.menuCommands, [{ path: ["Help"], commands: [extension.commands[0].id] }]);
   extension.nodeCreated({ comfyClass: "LoadImage" });
-  for (const comfyClass of ["TopazAPIImageUpscale", "TopazAPIVideoUpscale", "TopazAPIRetrieveVideo"]) {
+  for (const comfyClass of ["TopazAPIImageUpscale", "TopazAPIRetrieveImage", "TopazAPIVideoUpscale", "TopazAPIRetrieveVideo"]) {
     const button = {};
     extension.nodeCreated({ comfyClass, addWidget(type, text, value, click, options) {
       assert.equal(type, "button");

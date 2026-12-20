@@ -105,7 +105,7 @@ def test_extension_includes_all_nodes():
         return await (await comfy_entrypoint()).get_node_list()
 
     from topaz_api.video import TopazRetrieveVideo, TopazVideoUpscale
-    assert asyncio.run(run()) == [TopazVideoUpscale, TopazRetrieveVideo, image.TopazImageUpscale]
+    assert asyncio.run(run()) == [TopazVideoUpscale, TopazRetrieveVideo, image.TopazImageUpscale, image.TopazRetrieveImage]
 
 
 def test_schema_supplies_live_estimate_settings():

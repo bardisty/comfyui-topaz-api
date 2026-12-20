@@ -11,6 +11,7 @@
   <a href="#models">Models</a>&emsp;
   <a href="#costs-and-limits">Costs</a>&emsp;
   <a href="#job-history">Job history</a>&emsp;
+  <a href="#recovering-image-jobs">Recover images</a>&emsp;
   <a href="#recovering-video-jobs">Recover video</a>&emsp;
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
@@ -22,7 +23,7 @@ Upscale a photo or video to a [custom size](#custom-output-dimensions), restore 
 | Before you run | Local estimate and optional batch limit | [Preview video settings](#video-info) locally, [estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
 | Output | RGB images. Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
 | If you stop | Requests cancellation while waiting for processing | Stops locally. [Review cancellation](#canceling-a-video-job) to see the cost of stopping the Topaz job. |
-| After a restart | Download a completed PNG from [Job history](#job-history). | Open [Retrieve Video](#recovering-video-jobs) from history to finish a download. |
+| After a restart | Open [Retrieve Image](#recovering-image-jobs) for a single image or batch, or download a PNG from history. | Open [Retrieve Video](#recovering-video-jobs) from history to finish a download. |
 
 ## Before and after
 
@@ -170,13 +171,14 @@ On **Image Upscale** and **Video Upscale**, setting either `output_width` or `ou
 
 Find the [example workflows](example_workflows/) in ComfyUI's [Workflow Templates](https://docs.comfy.org/interface/features/template) or open a link below and choose **Download raw file** on GitHub. Drag the JSON file onto the canvas and select your own input.
 
-**Opening a workflow is free.** The image examples submit paid jobs with limits for one 1024 × 1024 image. The four Video Upscale examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack.
+**Opening a workflow is free.** The three Image Upscale examples submit paid jobs with limits for one 1024 × 1024 image. The four Video Upscale examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack. The two retrieval examples only use existing jobs.
 
 | Image workflow | Use it for | Starting settings |
 | --- | --- | --- |
 | [Standard 2](example_workflows/image-standard.json) | Enlarge a photo or graphic while keeping the original detail | 2×, `max_credits` **1**. Adjust sharpening, denoising or compression repair as needed. |
 | [Wonder 4](example_workflows/image-wonder.json) | Restore a damaged photo or recover faces automatically | 2×, `max_credits` **1**. Inspect faces closely after restoration. |
 | [Bloom 2](example_workflows/image-bloom.json) | Add texture to AI artwork or an illustration | 2×, `max_credits` **3**. Replace the watercolor prompt or clear it for automatic guidance. |
+| [Retrieve Image](example_workflows/retrieve-image.json) | [Recover one image or a batch](#recovering-image-jobs) | Paste process IDs to preview existing results. No source image needed. |
 
 | Video workflow | Use it for | Starting settings |
 | --- | --- | --- |
@@ -316,7 +318,7 @@ Open **Help → Topaz API: Job history** in ComfyUI, even on an empty canvas. Se
 
 **Reload list** reads the last known status from the ComfyUI host. **Refresh status** checks one job with Topaz. Neither action queues a workflow. Image batches have one entry per image. Completed images show reported credits when available. [Video costs are estimates](https://developer.topazlabs.com/reference/video/get-request-status/get-video-request-status), even when the range narrows to one number.
 
-- **Download PNG** saves a completed image to your browser's downloads, including after a restart.
+- **Open Retrieve Image** opens a separate workflow for an existing job. Use **Select for batch** to [recover several images](#recovering-image-jobs) together. **Download PNG** saves a completed image directly to your browser's downloads.
 - **Open Retrieve Video** opens a separate workflow with the request ID filled in. Run it to wait for the job or save the file. For an interrupted upload, refresh the status first.
 - **Review cancellation…** shows the [estimated charge and refund](#canceling-a-video-job) before you decide.
 
@@ -330,9 +332,17 @@ The host keeps the latest **500 jobs for up to 30 days** per ComfyUI profile and
 
 ### Recovering image jobs
 
-If a status check or download fails, the node retries automatically. After a restart, use [Job history](#job-history) to refresh the status and download each completed image. Running Image Upscale again after restarting can cost credits.
+**Running Image Upscale again after a restart can cost credits.** Use **Topaz API: Retrieve Image (own key)** with the original Topaz account to wait for an existing job or download a completed result.
 
-To resume a partial batch inside the workflow, **keep ComfyUI running**. Queue the same images in the same order with the same model settings and key to reuse recent jobs. Changing only `max_credits` preserves reuse if the batch passes the check.
+1. Open **Help → Topaz API: Job history**, expand an image and choose **Open Retrieve Image**. For several images, click **Select for batch** on each one in the order you want, then **Open batch**.
+2. If the job is missing from history, load the [Retrieve Image workflow](example_workflows/retrieve-image.json) and paste the Topaz process ID from the original report or ComfyUI log into `process_id`. For a batch, paste one ID per line or separate them with commas. This also works with history disabled.
+3. Run the separate workflow to preview the results. Connect **Save Image** to keep a copy or use the `image` output in another workflow. The report lists the IDs and original credits when available.
+
+<img src="docs/images/image-recovery.png" width="760" alt="Sample history with two images selected for recovery. The first selected image is complete and the second is still processing.">
+
+All images in a batch must have the same **delivered dimensions**. If a job failed, was canceled or expired, remove its ID and retrieve the others. Retrieve Image never uploads, resubmits or cancels a job. **Stop** and the three-hour wait limit per image only end the local wait. The original job can still finish and incur charges.
+
+If a batch stopped before every image received an ID, only the submitted jobs can be retrieved. To resume a partial batch in **Image Upscale** while ComfyUI is still running, queue the same images in the same order with the same model settings and key. Changing only `max_credits` preserves reuse if the batch passes the check.
 
 <details>
 <summary>When can an image retry cost credits?</summary>
@@ -382,6 +392,7 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered. A linked model or scale may only be known at execution. |
 | **Estimate credits** is disabled | Connect an MP4 directly from **Load Video** and let the file finish loading. For other inputs or connected settings, turn on `estimate_only` and run. |
 | I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |
+| Retrieve Image can't find a result | Use the Topaz image process ID and the original account. Check whether the job failed, was canceled or expired. For a batch, try the other IDs separately. |
 | Retrieve Video can't find my request | Check that it's a Topaz video request ID and that the configured key belongs to the original account. Check Topaz for unfinished uploads, failed jobs or expired files. |
 | A job is missing from history | Click **Reload list**. Check the ComfyUI profile, configured key and host settings. For older jobs or storage errors, look for the ID in the report or ComfyUI log. |
 | A [multipart upload](#large-video-uploads) failed | Check the request ID in Topaz before running again. If processing started, use [Retrieve Video](#recovering-video-jobs). Otherwise, check your connection and make sure the MP4 stayed unchanged during upload. |

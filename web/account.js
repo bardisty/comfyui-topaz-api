@@ -1,6 +1,6 @@
 const { app } = window.comfyAPI.app;
 const command = "TopazAPI.CheckAccount";
-const nodes = new Set(["TopazAPIImageUpscale", "TopazAPIVideoUpscale", "TopazAPIRetrieveVideo"]);
+const nodes = new Set(["TopazAPIImageUpscale", "TopazAPIRetrieveImage", "TopazAPIVideoUpscale", "TopazAPIRetrieveVideo"]);
 const label = "Check API key & balance";
 
 const messages = {

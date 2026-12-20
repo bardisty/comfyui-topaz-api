@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 const api = {};
 let extension, dialog;
 globalThis.window = { comfyAPI: { api: { api }, app: { app: { registerExtension(ext) { extension = ext; } } } } };
-const { group, matches, openVideo } = await import("../web/history.js");
+const { group, matches, openImages, openVideo } = await import("../web/history.js");
 
 const video = {
   id: "6c74a4d0-d9fc-4969-8122-d4999c73217c", seq: 72, model: "Proteus + Apollo", status: "processing",
@@ -37,6 +37,18 @@ test("Open Retrieve Video builds only a single recovery node and never queues th
   });
 });
 
+test("Open Retrieve Image includes just the requested jobs and a connected preview", () => {
+  let workflow;
+  const app = { loadGraphData(graph) { workflow = graph; } };
+  for (const bad of [[], ["ok", "../wrong"], [null], ["a\nb"], [""]]) assert.throws(() => openImages(app, bad));
+  assert.equal(workflow, undefined);
+  openImages(app, [image.id]);
+  assert.deepEqual(workflow.nodes.map(n => n.type), ["TopazAPIRetrieveImage", "PreviewImage"]);
+  assert.deepEqual(workflow.nodes[0].widgets_values_named, { process_id: image.id });
+  assert.deepEqual(workflow.nodes[0].widgets_values, [image.id]);
+  assert.deepEqual(workflow.links, [[1, 1, 0, 2, 0, "IMAGE"]]);
+});
+
 class Element extends EventTarget {
   constructor(tag) {
     super();
@@ -46,9 +58,14 @@ class Element extends EventTarget {
   dataset = {};
   fields = {};
   value = "";
-  querySelector(selector) { return this.fields[selector] ??= new Element(); }
-  querySelectorAll() { return []; }
-  setAttribute() {}
+  classList = { toggle() {} };
+  querySelector(selector) {
+    if (selector === "section") return this.children.find(c => c.tag === "section");
+    if (selector === ".pick") return this.querySelector("section")?.children.at(-1)?.children.find(c => c.className === "pick");
+    return this.fields[selector] ??= new Element();
+  }
+  querySelectorAll(selector) { return this.children.filter(c => c.tag === selector); }
+  setAttribute(name, value) { this[name] = value; }
   append(...items) { this.children.push(...items); }
   replaceChildren(...items) { this.children = items; }
   showModal() { this.open = true; }
@@ -65,6 +82,53 @@ const find = name => dialog.querySelector(name);
 const open = extension.commands[0].function;
 const response = jobs => ({ ok: true, json: async () => ({ jobs, days: 30, limit: 500 }) });
 test.afterEach(() => dialog?.close());
+
+function actions(index) {
+  const row = find(".jobs").children[index];
+  row.open = true;
+  row.ontoggle();
+  return Object.fromEntries(row.querySelector("section").children.at(-1).children.map(b => [b.textContent, b]));
+}
+
+test("image selection survives filtering and opens a batch in click order without submitting a prompt", async () => {
+  const calls = [];
+  const jobs = [image, { ...image, seq: 70, id: "two", status: "processing" },
+    { ...image, seq: 69, id: "failed", status: "failed" }];
+  api.fetchApi = async (_, options) => { calls.push(JSON.parse(options.body)); return response(jobs); };
+  let workflow;
+  window.comfyAPI.app.app.loadGraphData = graph => { workflow = graph; };
+  await open();
+  assert.ok(!actions(2)["Open Retrieve Image"] && !actions(2)["Select for batch"]);
+  assert.ok(!actions(1)["Download PNG"] && actions(1)["Open Retrieve Image"]);
+  actions(1)["Select for batch"].onclick();
+  find("input").value = image.id;
+  find("input").oninput();
+  assert.ok(actions(0)["Download PNG"]);
+  actions(0)["Select for batch"].onclick();
+  assert.ok(actions(0)["Deselect #2"]);
+  const batch = find(".batch").children.at(-1);
+  assert.equal(batch.textContent, "Open batch (2)");
+  await batch.onclick();
+  assert.ok(dialog.removed);
+  assert.equal(workflow.nodes[0].widgets_values_named.process_id, "two\n" + image.id);
+  assert.deepEqual(calls, [{ action: "list" }]);
+});
+
+test("batch selection flags known size mismatches and drops removed or failed jobs", async () => {
+  const other = { ...image, seq: 70, id: "two", delivered_width: 99 };
+  api.fetchApi = async () => response([image, other]);
+  await open();
+  actions(0)["Select for batch"].onclick();
+  actions(1)["Select for batch"].onclick();
+  assert.ok(find(".batch").children.at(-1).disabled);
+  assert.match(find(".batch").children[0].textContent, /sizes differ/);
+  actions(0)["Deselect #1"].onclick();
+  assert.ok(actions(1)["Deselect #1"]);
+  assert.ok(!find(".batch").children.at(-1).disabled);
+  other.status = "canceled";
+  await find(".reload").onclick();
+  assert.equal(find(".batch").children.length, 0);
+});
 
 test("the Help command lists locally and clear confirms the exact snapshot even with active filters", async () => {
   assert.deepEqual(extension.menuCommands, [{ path: ["Help"], commands: [extension.commands[0].id] }]);

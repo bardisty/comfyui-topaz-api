@@ -1,3 +1,5 @@
+import { titleMark } from "./branding.js";
+
 const { app } = window.comfyAPI.app;
 const command = "TopazAPI.CheckAccount";
 const nodes = new Set(["TopazAPIImageUpscale", "TopazAPIRetrieveImage", "TopazAPIVideoUpscale", "TopazAPIRetrieveVideo"]);
@@ -93,6 +95,7 @@ function showAccount() {
       .topaz-account header,.topaz-account footer { display:flex; align-items:center; justify-content:space-between; gap:12px }
       .topaz-account header { margin:-8px -8px 8px 0 }
       .topaz-account h2 { margin:0; font:600 18px/1.3 system-ui; text-wrap:balance }
+      ${titleMark(".topaz-account h2")}
       .topaz-account strong { display:flex; align-items:center; gap:7px }
       .topaz-account strong::before { content:""; width:8px; height:8px; border-radius:50%; background:currentColor }
       .topaz-account .verified::before { background:#39b67f }

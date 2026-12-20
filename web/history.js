@@ -1,3 +1,4 @@
+import { titleMark } from "./branding.js";
 import { reviewCancellation } from "./video_cancel.js";
 import { UUID } from "./video_jobs.js";
 import { createUsage } from "./usage_panel.js";
@@ -417,6 +418,7 @@ const markup = `
     .topaz-history header,.topaz-history footer,.topaz-history .filters,.topaz-history .identifier,
     .topaz-history .actions { display:flex; align-items:center; gap:8px }
     .topaz-history h2,.topaz-history h3 { margin:0 auto 0 0; font:600 18px/1.3 system-ui; text-wrap:balance }
+    ${titleMark(".topaz-history h2")}
     .topaz-history :is(input,button,select) { padding:6px 10px; min-height:44px; min-width:0; font:inherit;
       touch-action:manipulation; box-sizing:border-box;
       border-radius:6px; color:inherit; border:1px solid var(--border-color,#666); background:var(--comfy-input-bg,#333) }

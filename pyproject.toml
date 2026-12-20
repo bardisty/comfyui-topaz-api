@@ -1,6 +1,6 @@
 [project]
 name = "topaz-api"
-description = "Upscale images and video in ComfyUI with your own Topaz API key. Estimate credit costs and set spending limits before you run. Try upscaling or frame interpolation on a short clip, save presets, and retrieve results from job history."
+description = "Community nodes for image and video upscaling in ComfyUI with your own Topaz API key and credits. Estimate costs, set credit limits, test frame interpolation on a short clip and recover results from job history."
 version = "0.3.0"
 requires-python = ">=3.10"
 license = "GPL-3.0-or-later"

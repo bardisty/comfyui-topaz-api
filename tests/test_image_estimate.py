@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from topaz_api import duplicates, history, image, metadata
 
@@ -102,3 +103,33 @@ def test_starter_workflows_open_in_estimate_mode_with_named_and_positional_widge
         assert settings["estimate_only"] is True and settings["max_credits"] > 0
         assert node["widgets_values"] == list(settings.values())
         assert node["widgets_values"][-1] is True
+
+
+def test_falcon_comparison_uses_local_files_and_matches_the_wonder_estimate(estimate):
+    root = Path(__file__).resolve().parents[1]
+    examples = root / "example_workflows"
+    comparison = json.loads((examples / "compare-images.json").read_text(encoding="utf-8"))
+    nodes = {n["id"]: n for n in comparison["nodes"] if n["type"] != "Note"}
+    assert sorted(n["type"] for n in nodes.values()) == ["ImageCompare", "LoadImage", "LoadImage"]
+
+    files = {}
+    for link, source, output, target, slot, kind in comparison["links"]:
+        loader, viewer = nodes[source], nodes[target]
+        assert loader["type"] == "LoadImage" and viewer["type"] == "ImageCompare"
+        assert kind == loader["outputs"][output]["type"] == "IMAGE"
+        assert link in loader["outputs"][output]["links"] and viewer["inputs"][slot]["link"] == link
+        name = loader["widgets_values_named"]["image"]
+        assert name == loader["widgets_values"][0]
+        files[viewer["inputs"][slot]["name"]] = name
+    assert files == {"image_a": "falcon.png", "image_b": "falcon-wonder-4.png"}
+
+    workflow = json.loads((examples / "image-wonder.json").read_text(encoding="utf-8"))
+    upscale, = [n for n in workflow["nodes"] if n["type"] == "TopazAPIImageUpscale"]
+    settings = upscale["widgets_values_named"]
+    assert settings["model"] == "Wonder 4" and settings["scale"] == 2
+    settings["model"] = {"model": settings["model"]}  # ComfyUI expands the dynamic combo before execution.
+    with Image.open(root / "docs/images" / files["image_a"]) as original:
+        _, data = estimate((1, original.height, original.width, 3), **settings)
+    with Image.open(root / "docs/images" / files["image_b"]) as result:
+        assert result.size == (data["requested"]["width"], data["requested"]["height"])
+    assert data["credits"]["estimated_max"] == settings["max_credits"] == 1

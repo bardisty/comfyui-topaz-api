@@ -17,7 +17,8 @@ class TopazAPIExtension(ComfyExtension):
 
     async def get_node_list(self):
         from . import image, video
-        return [*video.NODES, *image.NODES]
+        from .metadata import TopazExtractMetadata
+        return [*video.NODES, *image.NODES, TopazExtractMetadata]
 
 
 async def comfy_entrypoint() -> TopazAPIExtension:

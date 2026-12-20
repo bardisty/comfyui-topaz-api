@@ -53,7 +53,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(video_jobs, "_interrupted", lambda: False)
     monkeypatch.setattr(video_jobs, "_json", video._json)
     monkeypatch.setattr(video_jobs, "_download", AsyncMock())
-    monkeypatch.setattr(video_jobs, "media_info", lambda _: (2560, 1440, "mp4", ("AAC",)))
+    monkeypatch.setattr(video_jobs, "media_info", lambda _: dict(width=2560, height=1440, container="mp4", audio_codecs=("AAC",)))
     monkeypatch.setattr(video_audio, "_interrupted", lambda: False)
     return dict(video=Clip(), model={"model": "Proteus", "parameters": "Auto"}, resolution="2x source",
                 interpolation={"interpolation": "off"}, encoder="H265 10-bit", compression="Low",
@@ -86,6 +86,12 @@ def sound_clip(tmp_path):
     return path
 
 
+def test_delivered_timing_and_audio_are_read_from_the_saved_video(sound_clip):
+    info = video_jobs.media_info(str(sound_clip))
+    assert info["fps"] == 24 and info["frames"] == 6 and info["duration_seconds"] == pytest.approx(.25)
+    assert info["audio_codecs"] == ("AAC", "AAC")
+
+
 def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, tmp_path, sound_clip, monkeypatch):
     def packets(content):
         with av.open(io.BytesIO(content)) as media:
@@ -103,7 +109,7 @@ def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, t
         created, {"available_credits": 10}, created, {"urls": ["https://storage/upload"]}, {},
         {"status": "complete", "download": {"url": "https://storage/download"}},
     ]
-    _, estimate, _ = run(settings, estimate_only=True)
+    _, estimate, _, _ = run(settings, estimate_only=True)
     assert "Remove before upload" in estimate
     assert list(tmp_path.iterdir()) == [sound_clip]
     video.video_upload._put.assert_not_awaited()
@@ -115,8 +121,8 @@ def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, t
 
     video.video_upload._put.side_effect = storage
     video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(uploaded[0])
-    monkeypatch.setattr(video_jobs, "media_info", lambda path: (2560, 1440, "mp4", video_audio.probe(path)))
-    result, report, _ = run(settings)
+    monkeypatch.setattr(video_jobs, "media_info", lambda path: dict(width=2560, height=1440, container="mp4", audio_codecs=video_audio.probe(path)))
+    result, report, _, _ = run(settings)
     assert "Saved audio: None" in report and "WARNING" not in report
     assert sound_clip.read_bytes() == original
     assert len(uploaded) == 1 and video_audio.probe(result.path) == ()
@@ -155,7 +161,7 @@ def test_audio_options_match_on_canvas_queued_and_paid_requests(setup, sound_cli
     assert canvas["output"]["audioTransfer"] == transfer and canvas["output"]["audioCodec"] == codec
     created = {"requestId": RID, "estimates": {"cost": [1, 2]}}
     video._json.side_effect = [created, {"available_credits": 5}, created]
-    _, report, _ = run(settings, estimate_only=True)
+    _, report, _, _ = run(settings, estimate_only=True)
     assert "2 tracks" in report and options.get("audio", "Copy") in report
     with pytest.raises(ValueError, match="max_credits"):
         run(settings)
@@ -210,10 +216,16 @@ def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_
         created, {"available_credits": 10}, created, {"urls": ["https://storage/upload"]}, {},
         {"status": "complete", "download": {"url": "https://storage/download"}},
     ]
-    _, estimate, _ = run(settings, estimate_only=True)
+    _, estimate, _, _ = run(settings, estimate_only=True)
     assert "1920×1080" in estimate
     video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(b"result")
-    _, report, _ = run(settings)
+    _, report, metadata, _ = run(settings)
+    data = json.loads(metadata)
+    assert data["requested"]["width"] == 1920 and data["output"]["width"] == 2560
+    assert data["items"] == [dict(id=RID, model="Proteus", reused=False)]
+    assert data["credits"]["reported"] is None and data["credits"]["estimated_max"] == 5
+    assert data["output"]["filename"] == "clip_00001_.mp4"
+    assert "storage" not in metadata and str(tmp_path) not in metadata
     assert "WARNING Requested 1920×1080, received 2560×1440" in report
     assert [call.kwargs["json"]["output"] for call in video._json.await_args_list if call.args[1] == "POST"] == [
         body["output"], body["output"]]
@@ -223,7 +235,7 @@ def test_changed_aspect_ratio_warns_and_uses_new_quote_for_limit(setup):
     quote = {"requestId": RID, "estimates": {"cost": [2, 4]}}
     video._json.side_effect = [quote, {"available_credits": 10}, quote]
     settings = dict(setup, output_width=1920, output_height=1920, max_credits=3)
-    _, report, _ = run(settings, estimate_only=True)
+    _, report, _, _ = run(settings, estimate_only=True)
     assert "1920×1920" in report and "aspect ratio" in report
     with pytest.raises(ValueError, match="max_credits"):
         run(settings)
@@ -234,7 +246,14 @@ def test_changed_aspect_ratio_warns_and_uses_new_quote_for_limit(setup):
 def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, tmp_path):
     setup["interpolation"] = dict(interpolation="Apollo", fps=48, slowmo=2, remove_duplicates=False)
     video._json.side_effect = [{"requestId": "quote", "estimates": {"cost": [5, 8]}}, {"available_credits": 7}]
-    blocked, report, ui = run(setup, estimate_only=True, max_credits=6)
+    blocked, report, metadata, ui = run(setup, estimate_only=True, max_credits=6)
+    data = json.loads(metadata)
+    assert data["items"] == [] and data["output"] is None and data["operation"] == "estimate"
+    assert data["credits"] == dict(estimated_min=5, estimated_max=8, reported=None)
+    assert data["model"] == "Proteus + Apollo"
+    assert data["input"]["frames"] == 120 and data["input"]["fps"] == 24
+    assert data["requested"] == dict(width=2560, height=1440, fps=48, frames=480, duration_seconds=10)
+    assert "quote" not in metadata and "available_credits" not in metadata
     assert blocked == "blocked" and ui == {"text": (report,)}
     assert "5–8 credits" in report and "Over max_credits (6)" in report and "available credits" in report
     assert "Input: 1280×720 @ 24 fps, 120 frames, 5.00 s" in report
@@ -249,12 +268,21 @@ def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, t
     assert not history.entries(history.owner("local-test-key", "default"))
 
 
+def test_video_metadata_never_copies_prompt_or_arbitrary_response_fields(setup):
+    setup["model"] = dict(model="Astra 2 (creative)", creativity=0.25, sharp=0.5, prompt="PRIVATE")
+    video._json.side_effect = [{"secret": "PRIVATE"}, {"available_credits": 7}]
+    _, _, metadata, _ = run(setup, estimate_only=True)
+    assert "PRIVATE" not in metadata and "local-test-key" not in metadata
+    assert video._json.await_args_list[0].kwargs["json"]["filters"][0]["prompt"] == "PRIVATE"
+    assert json.loads(metadata)["credits"]["estimated_max"] is None
+
+
 def test_new_quote_rechecked_for_paid_run_even_after_successful_preview(setup):
     video._json.side_effect = [
         {"requestId": "first", "estimates": {"cost": [1, 1]}}, asyncio.TimeoutError(),
         {"requestId": "second", "estimates": {"cost": [1, 5]}},
     ]
-    _, report, _ = run(setup, estimate_only=True, max_credits=4)
+    _, report, _, _ = run(setup, estimate_only=True, max_credits=4)
     assert "1 credit" in report and "Could not check" in report
     with pytest.raises(ValueError, match="1–5 credits.*max_credits.*4.*No credits reserved"):
         run(setup, max_credits=4)
@@ -270,7 +298,7 @@ def test_paid_request_accepts_same_id_at_limit_and_preserves_uncapped_workflows(
         {"status": "complete", "download": {"url": "https://storage/download"}, "estimates": {"cost": [6, 6]}},
     ]
     video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(b"result")
-    clip, report, _ = run(setup, **options)
+    clip, report, _, _ = run(setup, **options)
     assert Path(clip.path).read_bytes() == b"result"
     assert "Topaz credit estimate: 6 credits" in report
     assert ("WARNING" in report) == bool(options.get("max_credits"))
@@ -311,7 +339,10 @@ def test_ambiguous_upload_confirmation_recovers_by_id_without_another_submission
     assert row["id"] == RID and row["status"] == "accepted" and row["filename"] is None
     assert row["model"] == "Proteus" and row["width"] == 2560 and row["height"] == 1440
     video_jobs._download.side_effect = lambda download, path: Path(path).write_bytes(b"result")
-    clip, report, _ = asyncio.run(video.TopazRetrieveVideo.execute(RID))
+    clip, report, metadata, _ = asyncio.run(video.TopazRetrieveVideo.execute(RID))
+    recovered = json.loads(metadata)
+    assert recovered["model"] == "Proteus" and recovered["requested"] == dict(width=2560, height=1440)
+    assert recovered["credits"]["estimated_max"] == 2
     saved, = history.entries(scope)
     assert saved["seq"] == row["seq"] and saved["status"] == "complete" and saved["filename"] == Path(clip.path).name
     assert Path(clip.path).read_bytes() == b"result" and RID in report

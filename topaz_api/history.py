@@ -118,6 +118,19 @@ def entries(scope, remove=()):
         return [dict(row) for row in rows]
 
 
+async def originals(key, kind, ids):
+    """Recover the original choices when available, using the same profile as record()."""
+    if enabled():
+        try:
+            profile = _executing_profile()
+            if profile:
+                rows = await asyncio.to_thread(entries, owner(key, profile))
+                return {row["id"]: row for row in rows if row["kind"] == kind and row["id"] in ids}
+        except Exception:
+            logging.warning("Could not look up original Topaz settings. Continuing retrieval.")
+    return {}
+
+
 def _number(value):
     return value if type(value) is int and 0 <= value < 2 ** 53 else None
 

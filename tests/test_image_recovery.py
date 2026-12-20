@@ -1,5 +1,6 @@
 """Retrieve Image must work with just process IDs, even without the original ComfyUI session."""
 import asyncio
+import json
 import sys
 from io import BytesIO
 from types import SimpleNamespace
@@ -81,7 +82,12 @@ def test_recovers_in_pasted_order_after_restart_with_separate_storage_and_only_g
                 monkeypatch.setattr(image, "API", str(service.make_url("/")).rstrip("/"))
                 return await image.TopazRetrieveImage.execute(f" {TWO}\r\n {ONE} ")
 
-    pixels, report, ui = asyncio.run(run())
+    pixels, report, metadata, ui = asyncio.run(run())
+    data = json.loads(metadata)
+    assert data["operation"] == "retrieve" and data["input"] is data["model"] is None
+    assert data["credits"]["reported"] is None and data["credits"]["estimated_max"] is None
+    assert data["items"][1] == dict(id=ONE, reused=True, model="Bloom 2", estimated_credits=1, reported_credits=2)
+    assert "PRIVATE" not in metadata and KEY not in metadata
     assert calls == [("GET", f"/status/{TWO}")] * 3 + [("GET", f"/download/{TWO}")] * 2 + [
         ("GET", f"/status/{ONE}"), ("GET", f"/download/{ONE}")]
     assert transfers == [TWO, TWO, ONE]
@@ -132,7 +138,7 @@ def test_history_disabled_still_accepts_manual_id_and_zero_credits(monkeypatch, 
     monkeypatch.setenv("TOPAZ_API_DISABLE_HISTORY", "1")
     monkeypatch.setattr(image, "_json", AsyncMock(return_value={"status": "complete", "credits": 0}))
     monkeypatch.setattr(image, "_download", AsyncMock(return_value=np.zeros((2, 3, 3), np.uint8)))
-    pixels, report, _ = retrieve()
+    pixels, report, _, _ = retrieve()
     assert "Original Topaz credits: 0" in report and pixels.shape == (1, 2, 3, 3)
     assert not list(_history_directory.iterdir())
 
@@ -141,7 +147,10 @@ def test_repeated_ids_preserve_slots_but_count_each_original_job_once(monkeypatc
     monkeypatch.setattr(image, "_json", AsyncMock(return_value={"status": "complete", "credits": 2}))
     data = np.full((3, 5, 3), 255, dtype=np.uint8)
     monkeypatch.setattr(image, "_download", AsyncMock(side_effect=[data, data * 0]))
-    pixels, report, _ = retrieve(f"{ONE},{TWO},{ONE}")
+    pixels, report, metadata, _ = retrieve(f"{ONE},{TWO},{ONE}")
+    data = json.loads(metadata)
+    assert [item["id"] for item in data["items"]] == [ONE, TWO, ONE]
+    assert data["credits"]["reported"] == 4
     assert pixels[:, 0, 0, 0].tolist() == [1, 0, 1] and image._download.await_count == 2
     assert "Original Topaz credits: 4" in report
 
@@ -162,7 +171,7 @@ def test_mixed_downloads_keep_native_transparency_and_promote_opaque_frames(monk
     ]
     monkeypatch.setattr(image, "_json", AsyncMock(return_value={"status": "complete", "download_url": SECRET}))
     monkeypatch.setattr(image, "_fetch_png", AsyncMock(side_effect=files))
-    pixels, report, _ = retrieve("first,second,third,fourth,second")
+    pixels, report, _, _ = retrieve("first,second,third,fourth,second")
     assert pixels.shape == (5, 2, 3, 4) and "RGBA" in report
     np.testing.assert_allclose(pixels[:, 0, 0] * 255, [
         [255, 0, 0, 255], [0, 255, 0, 127], [0, 0, 255, 255], [10, 20, 30, 0], [0, 255, 0, 127],

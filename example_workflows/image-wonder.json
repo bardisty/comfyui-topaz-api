@@ -39,7 +39,8 @@
       ],
       "outputs": [
         {"name": "image", "type": "IMAGE", "links": [2]},
-        {"name": "report", "type": "STRING", "links": null}
+        {"name": "report", "type": "STRING", "links": null},
+        {"name": "metadata", "type": "STRING", "links": null}
       ],
       "properties": {
         "Node name for S&R": "TopazAPIImageUpscale",
@@ -82,7 +83,7 @@
       "mode": 0,
       "inputs": [],
       "outputs": [],
-      "title": "Before you run · Topaz credits",
+      "title": "Check Topaz credits before you run",
       "properties": {},
       "widgets_values": ["Choose one image and check the estimate before running. This example sets max_credits to 1. Topaz bills each new image. The estimate is calculated locally."],
       "color": "#432",

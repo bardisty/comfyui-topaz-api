@@ -57,7 +57,8 @@ export function openImages(app, ids) {
       {
         id: 1, type: "TopazAPIRetrieveImage", pos: [140, 175], size: [430, 200], flags: {}, order: 0, mode: 0,
         inputs: [{ name: "mask", type: "MASK", link: null, shape: 7 }],
-        outputs: [{ name: "image", type: "IMAGE", links: [1] }, { name: "report", type: "STRING", links: null }],
+        outputs: [{ name: "image", type: "IMAGE", links: [1] }, { name: "report", type: "STRING", links: null },
+          { name: "metadata", type: "STRING", links: null }],
         properties: { cnr_id: "topaz-api" }, widgets_values: [value, false],
         widgets_values_named: { process_id: value, crop_to_fill: false },
       },

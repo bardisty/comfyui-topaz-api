@@ -9,6 +9,7 @@ class Element extends EventTarget {
   querySelector(selector) { return this.fields[selector] ??= new Element(); }
   setAttribute() {}
   append(item) { this.children.push(item); }
+  replaceChildren() { this.children = []; }
   showModal() { this.open = true; }
   scrollIntoView(options) { this.scrolled = options; }
   close() { this.open = false; this.dispatchEvent(new Event("close")); }
@@ -145,4 +146,87 @@ test("image sections show the current choice, compare costs and apply only the c
   find(".apply").onclick();
   assert.deepEqual(node.widgets.map(w => w.value), ["Art & CGI", undefined, 1, 4096]);
   assert.ok(dialog.removed);
+});
+
+function presetNode() {
+  const node = createNode();
+  const name = node.comfyClass = "TopazAPIImageUpscale";
+  const guide = [
+    { model: "Standard 2", goal: "Photo", presets: [
+      { goal: "Gentle", settings: { sharpen: 0.2, denoise: 0.15 } },
+      { goal: "Repair", settings: { sharpen: 0.4, denoise: 0.45 } },
+    ] },
+    { model: "Wonder 3.5", goal: "Scan", presets: [
+      { goal: "Restoration", settings: { enhancement_strength: "medium" } },
+    ] },
+  ];
+  extension.beforeRegisterNodeDef(null, { name, input: { required: {
+    model: ["COMFY_DYNAMICCOMBO_V3", { topaz_guide: guide }],
+  } } });
+  const model = node.widgets[0];
+  model.value = "Standard 2";
+  model.options.values = guide.map(c => c.model);
+  model.callback = value => {
+    node.widgets = node.widgets.filter(w => !w.name.startsWith("model."));
+    if (value === "Standard 2") node.widgets.push({ name: "model.sharpen", value: 0.5 }, { name: "model.denoise", value: 0.5 });
+    else node.widgets.push({ name: "model.enhancement_strength", value: "high" });
+  };
+  model.callback(model.value);
+  node.widgets.push({ name: "credit_estimate", modelCosts: () => ({ "Wonder 3.5": "Est. 2 credits" }) });
+  extension.nodeCreated(node);
+  node.button.callback();
+  find(".presets").onclick();
+  return node;
+}
+
+test("presets preview settings, apply to the current model and recognize a match on reopen", () => {
+  const node = presetNode();
+  const choices = find(".choices").children;
+  assert.equal(choices.length, 3);
+  assert.match(choices[1].querySelector(".tip").textContent, /sharpen 0.4, denoise 0.45/);
+  assert.equal(choices[2].querySelector(".info").children[0].textContent, "Est. 2 credits");
+  choose(1);
+  assert.deepEqual(node.events, []);
+  assert.equal(find(".apply").textContent, "Apply preset");
+  find(".apply").onclick();
+  assert.deepEqual(node.events, ["before", "after"]);
+  assert.deepEqual(node.widgets.slice(2, 6).map(w => w.value), [5, true, 0.4, 0.45]);
+  node.button.callback();
+  find(".presets").onclick();
+  assert.ok(find(".choices").children[1].querySelector("input").checked);
+  assert.ok(find(".apply").disabled);
+  find(".models").onclick();
+  assert.equal(find(".apply").textContent, "Apply model");
+  find(".cancel").onclick();
+});
+
+test("apply a new model's preset only after its controls exist and preserve other values", () => {
+  const node = presetNode();
+  choose(2);
+  find(".apply").onclick();
+  assert.equal(node.widgets[0].value, "Wonder 3.5");
+  assert.equal(node.widgets.at(-1).value, "medium");
+  assert.deepEqual(node.widgets.slice(2, 4).map(w => w.value), [5, true]);
+  assert.deepEqual(node.events, ["before", "after"]);
+});
+
+test("presets refuse linked controls, incompatible motion and partial edits", () => {
+  const node = presetNode();
+  choose(2);
+  node.inputs.push({ name: "model.sharpen", link: 0 });
+  find(".apply").onclick();
+  assert.deepEqual(node.events, []);
+  assert.equal(node.widgets[0].value, "Standard 2");
+  assert.match(find('[role="status"]').textContent, /connected/);
+  node.inputs.pop();
+  node.widgets[0].callback = () => {};
+  find(".apply").onclick();
+  assert.equal(node.widgets[0].value, "Standard 2");
+  assert.match(find('[role="status"]').textContent, /missing/);
+  dialog.close();
+  const clip = createNode();
+  clip.widgets[1].value = "Aion";
+  assert.match(selection(clip, { ...starlight, settings: { sharpness: 2 } }).error, /Apollo/);
+  const plan = selection(clip, { ...proteus, settings: { parameters: "Relative", grain: 0 } });
+  assert.match(plan.error, /missing/);
 });

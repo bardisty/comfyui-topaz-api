@@ -36,6 +36,40 @@ def test_price_rounds_up_each_image(model, scale, cost):
     assert image.plan_batch((3, 1024, 1024, 3), model, scale, 0) == (size, size, 3 * cost)
 
 
+@pytest.mark.parametrize("width,height,expected", [
+    (0, 0, (2560, 1440)), (1920, 0, (1920, 1080)), (0, 1080, (1920, 1080)),
+    (1000, 0, (1000, 563)), (1501, 1501, (1501, 1501)), (1, 0, (1, 1)),
+])
+def test_custom_image_targets_override_scale_and_price_each_output(width, height, expected):
+    w, h = expected
+    each = (w * h + 1_999_999) // 2_000_000
+    assert image.plan_batch((3, 720, 1280, 3), "Bloom 2", 2, 0, width, height) == (w, h, 3 * each)
+    assert image.plan_batch((3, 1280, 720, 3), "Bloom 2", 2, 0, height, width) == (h, w, 3 * each)
+
+
+@pytest.mark.parametrize("width,height", [(-1, 0), (True, 0), (0, 20.5), (0, "50"), (None, 1),
+                                          (32001, 1), (0, 32000), (20000, 20000)])
+def test_invalid_or_oversized_image_target(width, height):
+    with pytest.raises(ValueError):
+        image.plan_batch((1, 720, 1280, 3), "Wonder 4", 1, 0, width, height)
+
+
+def test_custom_price_limit_checked_before_key_or_upload(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace())
+    monkeypatch.setattr(image, "api_key", lambda: pytest.fail("must check cap before API access"))
+    with pytest.raises(ValueError, match="Estimated 6 Topaz credits"):
+        asyncio.run(image.TopazImageUpscale.execute(
+            SimpleNamespace(shape=(2, 500, 1000, 3)), {"model": "Bloom 2"}, 1, 5, output_width=3000))
+
+
+@pytest.mark.parametrize("model", ["Standard 2", "Wonder 4", "Bloom 2"])
+def test_crop_is_opt_in_and_part_of_recovery_identity(model):
+    _, fields = image.request_fields({"model": model}, 2001, 1000)
+    _, crop = image.request_fields({"model": model}, 2001, 1000, crop_to_fill=True)
+    assert "crop_to_fill" not in fields and crop == fields | {"crop_to_fill": "true"}
+    assert (fields["output_width"], fields["output_height"]) == ("2001", "1000")
+
+
 def test_boundaries_and_cap_before_upload(monkeypatch):
     assert image.plan_batch((2, 2000, 3000, 3), "Standard 2", 2, 2) == (6000, 4000, 2)
     for shape in [(1, 200, 16001, 3), (1, 9000, 9000, 3), (1, 20, 20, 4), (0, 5, 5, 3)]:
@@ -107,7 +141,13 @@ class Batch:
             yield Frame(np.full(self.shape[1:], color, dtype=np.float32))
 
 
-def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch):
+@pytest.mark.parametrize("options,size,cropped", [
+    ({}, (12, 8), False),
+    (dict(output_height=10, crop_to_fill=True), (15, 10), False),
+    (dict(output_width=15, output_height=10, crop_to_fill=True), (15, 10), False),
+    (dict(output_width=11, output_height=11, crop_to_fill=True), (11, 11), True),
+])
+def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch, options, size, cropped):
     # Exercise real multipart encoding, retries, polling, PNG conversion and download
     # with two local servers. Only the storage URL scheme check is stubbed for HTTP.
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(from_numpy=lambda a: a))
@@ -127,14 +167,15 @@ def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch):
         if len(downloads) == 2:
             return web.Response(body=b"corrupt")
         buf = BytesIO()
-        Image.new("RGB", (12, 8), (255 * i, 128, 0)).save(buf, format="PNG")
+        Image.new("RGB", size, (255 * i, 128, 0)).save(buf, format="PNG")
         return web.Response(body=buf.getvalue(), content_type="image/png")
 
     async def submit(request):
         assert request.headers["X-API-Key"] == "test-secret"
         fields = await request.post()
         assert fields["model"] == "Standard V2"
-        assert fields["output_width"] == "12" and fields["output_height"] == "8"
+        assert (fields["output_width"], fields["output_height"]) == tuple(map(str, size))
+        assert fields.get("crop_to_fill") == ("true" if cropped else None)
         assert fields["sharpen"] == "0.1" and fields["fix_compression"] == "0.5"
         with Image.open(fields["image"].file) as img:
             assert img.size == (6, 4) and img.format == "PNG"
@@ -167,15 +208,16 @@ def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch):
             app.router.add_get("/download/{pid}", download)
             async with TestServer(app) as topaz:
                 monkeypatch.setattr(image, "API", str(topaz.make_url("/")).rstrip("/"))
-                return await image.TopazImageUpscale.execute(Batch(), {"model": "Standard 2", "sharpen": 0.1}, 2)
+                return await image.TopazImageUpscale.execute(Batch(), {"model": "Standard 2", "sharpen": 0.1}, 2,
+                                                             **options)
 
     result, report, ui = asyncio.run(run())
     assert uploads == [0, 0, 255] and polls == ["0", "0", "0", "1"]
     assert downloads == [0, 0, 0, 1]
-    assert result.shape == (2, 8, 12, 3) and result.dtype == np.float32
+    assert result.shape == (2, size[1], size[0], 3) and result.dtype == np.float32
     np.testing.assert_allclose(result[:, 0, 0], [[0, 128 / 255, 0], [1, 128 / 255, 0]])
     assert report.splitlines() == [
-        "Standard 2", "6×4 → 12×8, 2 images", "Topaz credits: 2 (estimated 2)", "0", "1",
+        "Standard 2", f"6×4 → {size[0]}×{size[1]}, 2 images", "Topaz credits: 2 (estimated 2)", "0", "1",
     ]
     assert ui["text"] == (report,)
     assert "test-secret" not in report

@@ -11,7 +11,7 @@ const height = () => panelHeight + (vueNodes() ? 0 : 12);
 export function previewData(node, file = loadedFile(node)) {
   if (!file?.toLowerCase().endsWith(".mp4")) return null;
   const data = { file, model: {}, interpolation: {} };
-  const fields = ["resolution", "encoder", "compression", "max_credits"];
+  const fields = ["resolution", "output_width", "output_height", "encoder", "compression", "max_credits"];
   const relevant = name => fields.includes(name) || /^(model|interpolation)(\.|$)/.test(name);
   if (node.inputs.some((input, j) => relevant(input.name) && linked(node, j))) return null;
   for (const { name, value } of node.widgets ?? []) {

@@ -14,7 +14,7 @@ export function loadedFile(node) {
   return typeof file === "string" && /\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(file) ? file : null;
 }
 
-const fields = new Set(["model", "model.prompt", "resolution", "encoder", "interpolation",
+const fields = new Set(["model", "model.prompt", "resolution", "output_width", "output_height", "encoder", "interpolation",
   "interpolation.fps", "interpolation.slowmo"]);
 
 export function infoData(node, file = loadedFile(node)) {
@@ -118,6 +118,8 @@ export class VideoInfo {
     this.clear();
     this.body = body;
     this.reload.hidden = !data;
+    const settings = data?.settings;
+    this.rows[0][0].textContent = settings?.output_width || settings?.output_height ? "Custom size" : "Resolution";
     if (!data) {
       this.display(null, null, "Connect a supported file from Load Video.");
       return;

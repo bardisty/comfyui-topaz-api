@@ -20,6 +20,7 @@ import comfy.utils
 from comfy_api.latest import io
 
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key
+from .dimensions import custom_size, size_inputs
 
 API = "https://api.topazlabs.com/image/v1"
 # Allow for queueing in addition to Topaz's processing limits (up to ~90 minutes).
@@ -93,7 +94,7 @@ async def _claim(key, fields, index, data):
                     _recent.popitem(last=False)
 
 
-def plan_batch(shape, model, scale, max_credits):
+def plan_batch(shape, model, scale, max_credits, output_width=0, output_height=0):
     if len(shape) != 4 or shape[3] != 3 or min(shape) < 1:
         raise ValueError("Topaz requires a nonempty RGB image batch (B, H, W, 3).")
     if model not in MP_PER_CREDIT or type(scale) is not int or not 1 <= scale <= 6:
@@ -101,13 +102,13 @@ def plan_batch(shape, model, scale, max_credits):
     if type(max_credits) is not int or max_credits < 0:
         raise ValueError("max_credits must be a nonnegative integer.")
     batch, h, w, _ = shape
-    width, height = w * scale, h * scale
+    width, height = custom_size(w, h, output_width, output_height) or (w * scale, h * scale)
     pixels = width * height
     # Another extension may lower Pillow's limit after our schema was registered.
     limit = min(MAX_PIXELS, 2 * (Image.MAX_IMAGE_PIXELS or MAX_PIXELS))
     if max(width, height) > MAX_SIDE or pixels > limit:
         raise ValueError(f"Topaz output {width}×{height} exceeds {MAX_SIDE:,} px per side or "
-                         f"{limit:,} total pixels. Choose a smaller scale.")
+                         f"{limit:,} total pixels. Choose a smaller output size.")
     unit = MP_PER_CREDIT[model] * 1_000_000
     cost = batch * ((pixels + unit - 1) // unit)
     if max_credits and cost > max_credits:
@@ -116,9 +117,11 @@ def plan_batch(shape, model, scale, max_credits):
     return width, height, cost
 
 
-def request_fields(model, width, height):
+def request_fields(model, width, height, *, crop_to_fill=False):
     name = model["model"]
     fields = {"model": name, "output_width": str(width), "output_height": str(height), "output_format": "png"}
+    if crop_to_fill:
+        fields["crop_to_fill"] = "true"
     if name == "Standard 2":
         fields["model"] = "Standard V2"
         for key in ("sharpen", "denoise", "fix_compression"):
@@ -317,28 +320,38 @@ class TopazImageUpscale(io.ComfyNode):
                            "Use Help me choose a model to compare costs.",
                    extra_dict={"topaz_guide": MODEL_GUIDE}),
                 io.Int.Input("scale", default=2, min=1, max=6, step=1,
-                             tooltip="Multiply both dimensions. Use 1 for enhancement at the original size.",
+                             tooltip="Multiply both dimensions when both output sizes are 0. Use 1 for original size.",
                              extra_dict={"topaz_rates": MP_PER_CREDIT, "topaz_max_side": MAX_SIDE,
                                          "topaz_max_pixels": MAX_PIXELS}),
                 io.Int.Input("max_credits", default=0, min=0, max=1_000_000,
                              tooltip="Stop before upload if this batch's estimated credits exceed the limit. "
                                      "0 disables the check. Actual billing is determined by Topaz."),
+                *size_inputs(MAX_SIDE),
+                io.Boolean.Input("crop_to_fill", default=False, optional=True, advanced=True,
+                                 label_on="crop", label_off="letterbox",
+                                 tooltip="When both output dimensions are set and the aspect ratio changes, "
+                                         "crop the edges to fill the frame. Off keeps the whole image with padding."),
             ],
             outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report")],
         )
 
     @classmethod
-    async def execute(cls, image, model, scale, max_credits=0) -> io.NodeOutput:
+    async def execute(cls, image, model, scale, max_credits=0, output_width=0, output_height=0,
+                      crop_to_fill=False) -> io.NodeOutput:
         import torch
 
         name = model["model"]
-        width, height, estimate = plan_batch(image.shape, name, scale, max_credits)
-        endpoint, fields = request_fields(model, width, height)
+        width, height, estimate = plan_batch(image.shape, name, scale, max_credits, output_width, output_height)
+        if type(crop_to_fill) is not bool:
+            raise ValueError("crop_to_fill must be a boolean.")
+        batch, h, w, _ = image.shape
+        # Leave the recovery fingerprint unchanged when no crop is needed.
+        crop = crop_to_fill and output_width > 0 and output_height > 0 and width * h != height * w
+        endpoint, fields = request_fields(model, width, height, crop_to_fill=crop)
         key = api_key()
         headers = {"X-API-Key": key, "accept": "application/json"}
         timeout = aiohttp.ClientTimeout(total=60, sock_connect=30)
         transfer = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=600)
-        batch, h, w, _ = image.shape
         progress = comfy.utils.ProgressBar(batch * 100)
         ids, costs, warnings = [], [], []
         each = estimate // batch

@@ -37,9 +37,9 @@ test("live estimate follows edits through sampler and decode, and checks the who
   const read = () => estimate(upscale, dimensions(decoded), pricing);
   assert.equal(read().title, "Est. 3 credits");
   upscale.widgets[0].value = "Wonder 4";
-  assert.equal(read().title, "Est. 9 credits · Over limit");
+  assert.equal(read().title, "Est. 9 credits (Over limit)");
   upscale.widgets[0].value = "Bloom 2";
-  assert.equal(read().title, "Est. 27 credits · Over limit");
+  assert.equal(read().title, "Est. 27 credits (Over limit)");
   upscale.widgets[1].value = 2;
   latent.widgets[0].value = 512;
   assert.equal(read().title, "Est. 6 credits");
@@ -73,12 +73,12 @@ test("estimate widget handles file changes, manual inputs and disconnect without
   sources.image = node("Unknown");
   assert.match(read(), /Manual/);
   box.fields.forEach((f, i) => { f.valueAsNumber = [2000, 1000, 4][i]; });
-  assert.equal(read(), "Manual · Est. 4 credits");
+  assert.equal(read(), "Manual  Est. 4 credits");
   assert.match(box.title, /4000 × 2000 px/);
   box.fields[2].validity = { badInput: true };
   assert.match(read(), /whole numbers/);
   box.fields[2].validity.badInput = false;
-  assert.equal(read(), "Manual · Est. 4 credits");
+  assert.equal(read(), "Manual  Est. 4 credits");
   box.fields[0].value = "512.5";
   box.fields[0].valueAsNumber = 512.5;
   assert.match(read(), /whole numbers/);
@@ -170,11 +170,11 @@ test("guide prices use current scale, limit and manual batch without changing th
   box.fields.forEach((field, i) => { field.valueAsNumber = [1024, 1024, 2][i]; });
   upscale.widgets[1].value = 4;
   assert.deepEqual(widget.modelCosts(), {
-    "Standard 2": "Manual · Est. 2 credits",
-    "Wonder 4": "Manual · Est. 6 credits · Over limit",
-    "Bloom 2": "Manual · Est. 18 credits · Over limit",
+    "Standard 2": "Manual  Est. 2 credits",
+    "Wonder 4": "Manual  Est. 6 credits (Over limit)",
+    "Bloom 2": "Manual  Est. 18 credits (Over limit)",
   });
-  assert.equal(box.heading.textContent, "Manual · Est. 2 credits");
+  assert.equal(box.heading.textContent, "Manual  Est. 2 credits");
   assert.equal(upscale.widgets[0].value, "Standard 2");
   upscale.inputs.push({ name: "scale", link: 7 });
   assert.equal(widget.modelCosts()["Wonder 4"], "Estimate unavailable");
@@ -198,6 +198,50 @@ test("chained estimates require valid source dimensions and integer scales", () 
   first.widgets[0].value = 2;
   source.widgets[0].value = 10.5;
   assert.equal(dimensions(first), null);
+});
+
+test("custom image sizes drive pricing, aspect hints and downstream dimensions", () => {
+  const source = node("EmptyImage", { width: 1280, height: 720, batch_size: 2 });
+  const upscale = node("TopazAPIImageUpscale", {
+    model: "Bloom 2", scale: 6, max_credits: 2, output_width: 1000, output_height: 0, crop_to_fill: false,
+  }, { image: source });
+  const read = () => estimate(upscale, dimensions(source), pricing);
+  const edit = (key, value) => { upscale.widgets.find(w => w.name === key).value = value; };
+  assert.deepEqual(dimensions(upscale), { w: 1000, h: 563, batch: 2 });
+  assert.equal(read().title, "Est. 2 credits");
+  edit("output_width", 0);
+  edit("output_height", 1080);
+  assert.deepEqual(dimensions(upscale), { w: 1920, h: 1080, batch: 2 });
+  assert.equal(read().title, "Est. 4 credits (Over limit)");
+  edit("output_width", 1080);
+  assert.match(read().detail, /1080 × 1080.*Letterbox/);
+  edit("crop_to_fill", true);
+  assert.match(read().detail, /Crop/);
+  assert.equal(read().warn, false);
+  assert.equal(estimate(upscale, null, pricing).title, "Est. 1 credit / image");
+  edit("output_height", 32000);
+  edit("output_width", 32000);
+  assert.equal(read().title, "Output too large");
+  upscale.inputs.push({ name: "output_height", link: 4 });
+  assert.equal(read().unavailable, true);
+  assert.equal(dimensions(upscale), null);
+});
+
+test("model comparison uses custom pixel count without relying on a connected scale", () => {
+  const source = node("EmptyImage", { width: 100, height: 100, batch_size: 2 });
+  const upscale = node("TopazAPIImageUpscale", {
+    model: "Standard 2", scale: 1, output_width: 3000, output_height: 0,
+  }, { image: source, scale: node("Unknown") });
+  let widget;
+  upscale.addDOMWidget = () => widget = {};
+  upscale.size = [340, 300];
+  upscale.setSize = () => {};
+  upscale.computeSize = () => upscale.size;
+  extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
+  extension.nodeCreated(upscale);
+  assert.deepEqual(widget.modelCosts(), {
+    "Standard 2": "Est. 2 credits", "Wonder 4": "Est. 4 credits", "Bloom 2": "Est. 10 credits",
+  });
 });
 
 test("indirect image loads show progress and stop retrying a missing file", (t) => {

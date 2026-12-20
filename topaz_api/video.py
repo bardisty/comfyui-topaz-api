@@ -14,6 +14,7 @@ from comfy_api.latest import Input, InputImpl, Types, io, ui
 from . import video_jobs, video_upload
 from .account import credit_balance
 from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key
+from .dimensions import OutputSizeError, custom_size, size_inputs
 
 API = "https://api.topazlabs.com/video"
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
@@ -76,6 +77,9 @@ ENCODERS = {
     "AV1 10-bit": ("AV1", "10-bit", "mp4"),
 }
 ENCODER_MAX_SIDE = {"H264": 4096}
+# Only explicit pixel targets opt in to larger encodes. Keep the 8192 px
+# safeguard on existing workflows. Limits are long edge, short edge.
+LARGE_TARGETS = {"AV1": (16384, 8704), "ProRes": (16384, 16384)}
 
 
 def _model_guide():
@@ -219,22 +223,38 @@ def target_size(width, height, resolution):
     return int(round(w / 4)) * 4, int(round(h / 4)) * 4  # Topaz rounds output sizes to multiples of 4
 
 
-def output_size(src_w, src_h, first_filter, resolution, venc):
+def output_size(src_w, src_h, first_filter, resolution, venc, output_width=0, output_height=0):
     upscaling = first_filter not in INTERPOLATION.values()
-    out_w, out_h = target_size(src_w, src_h, resolution) if upscaling else (src_w, src_h)
+    custom = custom_size(src_w, src_h, output_width, output_height, step=4)
+    if custom and not upscaling:
+        raise OutputSizeError("Interpolation alone keeps the source size. Set both output dimensions to 0 "
+                              "or choose an upscale model.")
+    out_w, out_h = custom or (target_size(src_w, src_h, resolution) if upscaling else (src_w, src_h))
     model_cap = MODEL_MAX_SIDE.get(first_filter)
     if model_cap and max(out_w, out_h) > model_cap:
-        raise ValueError("%s outputs at most %d px per side; %dx%d is too large, so pick a smaller resolution"
-                         % (MODEL_NAMES[first_filter], model_cap, out_w, out_h))
+        raise OutputSizeError(f"{MODEL_NAMES[first_filter]} outputs at most {model_cap} px per side. "
+                              f"{out_w}×{out_h} is too large. Reduce the output size.")
+    if custom and venc in LARGE_TARGETS:
+        long, short = LARGE_TARGETS[venc]
+        if max(out_w, out_h) > long or min(out_w, out_h) > short:
+            raise OutputSizeError(f"{venc} supports up to {long}×{short} in either orientation. "
+                                  f"{out_w}×{out_h} is too large.")
+        return out_w, out_h
     encoder_cap = ENCODER_MAX_SIDE.get(venc, 8192)
     if max(out_w, out_h) > encoder_cap:
         advice = "Use H265, ProRes or AV1." if max(out_w, out_h) <= 8192 else "Reduce the output size."
-        raise ValueError(f"{venc} output is limited to {encoder_cap} px per side. "
-                         f"{out_w}×{out_h} is too large. {advice}")
+        raise OutputSizeError(f"{venc} output is limited to {encoder_cap} px per side. "
+                              f"{out_w}×{out_h} is too large. {advice}")
     return out_w, out_h
 
 
-def build_request(video_meta, filters, resolution, encoder, compression):
+def aspect_warning(src_w, src_h, out_w, out_h):
+    # Ignore up to two pixels of rounding on the inferred side.
+    if abs(src_w * out_h - src_h * out_w) > 2 * max(src_w, src_h):
+        return "The target aspect ratio differs. Topaz may fit the video inside it and deliver a smaller size."
+
+
+def build_request(video_meta, filters, resolution, encoder, compression, output_width=0, output_height=0):
     src_w, src_h, fps, frames, size = video_meta
     video_upload.check_size(size)
     num = lambda x: int(x) if float(x).is_integer() else float(x)
@@ -245,7 +265,7 @@ def build_request(video_meta, filters, resolution, encoder, compression):
     interp = next((f for f in filters if f["model"] in INTERPOLATION.values()), None)
     out_fps = interp["fps"] if interp else fps
     venc, vprof, container = ENCODERS[encoder]
-    out_w, out_h = output_size(src_w, src_h, filters[0]["model"], resolution, venc)
+    out_w, out_h = output_size(src_w, src_h, filters[0]["model"], resolution, venc, output_width, output_height)
     output = {"resolution": {"width": out_w, "height": out_h}, "frameRate": out_fps, "audioCodec": "AAC",
               "audioTransfer": "Copy", "videoEncoder": venc, "videoProfile": vprof, "container": container}
     if venc != "ProRes":
@@ -341,6 +361,10 @@ async def estimate_report(session, body, max_credits, *, include_input=False):
         f"Expected: {size['width']}×{size['height']} @ {out['frameRate']:g} fps, ~{frames} frames, {duration:.2f} s",
         "No video uploaded or credits reserved.",
     ])
+    source = src["resolution"]
+    notice = aspect_warning(source["width"], source["height"], size["width"], size["height"])
+    if notice:
+        lines.append("WARNING " + notice)
     return "\n".join(lines)
 
 
@@ -350,7 +374,7 @@ def _api_session(key):
     return aiohttp.ClientSession(headers=headers, timeout=timeout, trust_env=True)
 
 
-async def _finish(session, rid, workdir, filename_prefix, *, details=None, quote=None, max_credits=0):
+async def _finish(session, rid, workdir, filename_prefix, *, details=None, quote=None, max_credits=0, expected_size=None):
     path = os.path.join(workdir, "result")
     status = await video_jobs.receive(session, API, rid, path, recovering=details is None)
     try:
@@ -366,6 +390,8 @@ async def _finish(session, rid, workdir, filename_prefix, *, details=None, quote
 
     if details is None:
         details = [f"Retrieved {width}×{height} {container.upper()} from an existing job. No new render submitted."]
+    if expected_size and expected_size != (width, height):
+        details.append(f"WARNING Requested {expected_size[0]}×{expected_size[1]}, received {width}×{height}.")
     cost = credit_range(status) or quote
     report = "\n".join([
         *details,
@@ -404,8 +430,8 @@ class TopazVideoUpscale(io.ComfyNode):
                                               "Use Help me choose a model for a recommendation.",
                                       extra_dict={"topaz_guide": _model_guide()}),
                 io.Combo.Input("resolution", options=list(RESOLUTIONS), default="4K (2160p)",
-                               tooltip="Output size, aspect kept. 4K/1440p/1080p set the short edge (long edge capped at "
-                                       "the 16:9 width). Ignored for interpolation only."),
+                               tooltip="Used when both output dimensions are 0. 4K/1440p/1080p set the short edge "
+                                       "(long edge capped at the 16:9 width). Ignored for interpolation only."),
                 io.DynamicCombo.Input("interpolation", options=_interpolation_options(),
                                       tooltip="Optional frame interpolation after the upscale, e.g. 24 -> 48 or 60 fps. With a Starlight or Astra "
                                               "model only Apollo and Chronos are accepted."),
@@ -424,6 +450,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 io.Boolean.Input("estimate_only", default=False, optional=True, label_on="yes (estimate)", label_off="no (paid)",
                                  tooltip="On: run this node for a quote only. Sends video metadata, settings and any "
                                          "prompt to Topaz. Returns a report and blocks the video output. Other nodes can still run."),
+                *size_inputs(16384, video=True),
             ],
             outputs=[io.Video.Output(display_name="video"),
                      io.String.Output(display_name="report", tooltip="The node's report as text (it also shows on the node after a run).")],
@@ -437,11 +464,13 @@ class TopazVideoUpscale(io.ComfyNode):
 
     @classmethod
     async def execute(cls, video: Input.Video, model, resolution, interpolation, encoder, compression, filename_prefix,
-                      upload_crf=10, max_credits=0, estimate_only=False) -> io.NodeOutput:
+                      upload_crf=10, max_credits=0, estimate_only=False, output_width=0, output_height=0) -> io.NodeOutput:
         check_limit(max_credits)
         if type(estimate_only) is not bool:
             raise ValueError("estimate_only must be a boolean.")
         (src_w, src_h, fps, frames), filters = video_info(video, model, interpolation)
+        # Fail before converting a generated clip to a potentially large temporary MP4.
+        output_size(src_w, src_h, filters[0]["model"], resolution, ENCODERS[encoder][0], output_width, output_height)
         key = api_key()
 
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
@@ -449,7 +478,8 @@ class TopazVideoUpscale(io.ComfyNode):
             src_path = cls._upload_file(video, workdir, upload_crf)
             original = os.stat(src_path)
             body, (out_w, out_h, out_fps, _) = build_request(
-                (src_w, src_h, fps, frames, original.st_size), filters, resolution, encoder, compression)
+                (src_w, src_h, fps, frames, original.st_size), filters, resolution, encoder, compression,
+                output_width, output_height)
             async with _api_session(key) as s:
                 if estimate_only:
                     from comfy_execution.graph import ExecutionBlocker
@@ -477,7 +507,8 @@ class TopazVideoUpscale(io.ComfyNode):
                     "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
                         src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
                 ]
-                return await _finish(s, rid, workdir, filename_prefix, details=details, quote=quote, max_credits=max_credits)
+                return await _finish(s, rid, workdir, filename_prefix, details=details, quote=quote,
+                                     max_credits=max_credits, expected_size=(out_w, out_h))
 
     @staticmethod
     async def _submit(session, rid, src_path, original):

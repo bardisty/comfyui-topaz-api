@@ -111,7 +111,7 @@ function showGuide(node, choices) {
   const find = selector => dialog.querySelector(selector);
   const current = widget(node, "model")?.value;
   find(".current").textContent = linked(node, "model") ? "A model setting is connected"
-    : current ? "Current model · " + current : "Choose a goal below";
+    : current ? "Current model is " + current : "Choose a goal below";
   const confirm = find(".apply");
   const status = find('[role="status"]');
   let selected = choices.find(c => c.model === current) ?? choices[0];
@@ -127,7 +127,7 @@ function showGuide(node, choices) {
     const notes = [];
     if (changes.model) notes.push("Switching models can reset prompts and sliders.");
     if (changes.interpolation) notes.push("Enables " + changes.interpolation + ". Check the target fps.");
-    notes.push(video ? "Estimate credits again before running." : "Scale and credit limit stay the same.");
+    notes.push(video ? "Estimate credits again before running." : "Output size and credit limit stay the same.");
     status.textContent = notes.join(" ");
     return changes;
   }

@@ -189,6 +189,36 @@ test("runtime inputs, uploads and non-MP4s need queued estimate_only", () => {
   }
 });
 
+test("custom dimensions reach both previews, edits clear quotes and links defer to execution", async () => {
+  const { node } = graph();
+  const width = { name: "output_width", value: 1920 };
+  node.widgets.push(width, { name: "output_height", value: 0 });
+  const calls = [];
+  api.fetchApi = async (path, options) => {
+    calls.push(JSON.parse(options.body));
+    return reply({ report: "Topaz estimate: 3 credits" });
+  };
+  const box = new Box();
+  box.init(node);
+  assert.equal(infoData(node).settings.output_width, 1920);
+  assert.equal(infoData(node).settings.output_height, 0);
+  await box.request();
+  assert.equal(calls[0].output_width, 1920);
+  assert.equal(calls[0].output_height, 0);
+  assert.match(box.message.textContent, /3 credits/);
+  width.value = 2560;
+  box.refresh();
+  assert.doesNotMatch(box.message.textContent, /3 credits/);
+  assert.equal(infoData(node).settings.output_width, 2560);
+  assert.equal(previewData(node).output_width, 2560);
+  node.inputs.push({ name: "output_height", link: 0 });
+  box.refresh();
+  assert.ok(box.button.disabled);
+  assert.deepEqual(infoData(node), { file: "clip.MP4" });
+  assert.equal(previewData(node), null);
+  assert.equal(calls.length, 1);
+});
+
 test("a slow response cannot overwrite a later quote or submit twice", async () => {
   const { node, source } = graph();
   const pending = [];

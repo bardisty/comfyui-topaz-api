@@ -11,8 +11,9 @@ import folder_paths
 from comfy_api.latest import InputImpl
 
 from .client import TopazHTTPError, api_key
-from .video import (ENCODERS, INTERPOLATION, MODEL_IDS, NO_UPSCALE, build_request, check_frames, check_interpolation,
-                    check_limit, estimate_report, output_size, output_timing, video_info)
+from .dimensions import OutputSizeError
+from .video import (ENCODERS, INTERPOLATION, MODEL_IDS, NO_UPSCALE, aspect_warning, build_request, check_frames,
+                    check_interpolation, check_limit, estimate_report, output_size, output_timing, video_info)
 from .video_upload import UploadSizeError
 
 FORMATS = {".mp4": "mov", ".mov": "mov", ".m4v": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi"}
@@ -81,7 +82,8 @@ def _expected(source, settings):
     if source["frames"]:
         check_frames(first, source["frames"], settings.get("prompted") is True)
     width, height = output_size(source["width"], source["height"], first, settings["resolution"],
-                                ENCODERS[settings["encoder"]][0])
+                                ENCODERS[settings["encoder"]][0], settings.get("output_width", 0),
+                                settings.get("output_height", 0))
     duration, frames = source["duration"], None
     if duration and fps:
         duration, frames = output_timing(duration, fps, slowmo)
@@ -100,7 +102,10 @@ async def info(request):
     result = {"source": source}
     if data.get("settings") is not None:
         try:
-            result["output"] = _expected(source, data["settings"])
+            output = result["output"] = _expected(source, data["settings"])
+            notice = aspect_warning(source["width"], source["height"], output["width"], output["height"])
+            if notice:
+                result["warning"] = notice
         except ValueError as exc:
             result["warning"] = str(exc)
         except (KeyError, TypeError, OverflowError):
@@ -118,7 +123,8 @@ def preview_request(data):
     check_limit(limit)
     meta, filters = video_info(InputImpl.VideoFromFile(str(path)), data["model"], data["interpolation"])
     body, _ = build_request((*meta, path.stat().st_size), filters, data["resolution"],
-                            data["encoder"], data["compression"])
+                            data["encoder"], data["compression"], data.get("output_width", 0),
+                            data.get("output_height", 0))
     return body, limit
 
 
@@ -127,7 +133,7 @@ async def preview(request):
         raise web.HTTPUnsupportedMediaType()
     try:
         body, limit = await asyncio.to_thread(preview_request, await request.json())
-    except UploadSizeError as exc:
+    except (UploadSizeError, OutputSizeError) as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RuntimeError):
         return web.json_response({"error": "Check the MP4 and settings, or run with estimate_only on for details."},

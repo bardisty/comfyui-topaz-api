@@ -54,6 +54,35 @@ def test_panel_matches_actual_request_for_portrait_video(name, resolution, motio
     assert info == dict(width=w, height=h, fps=fps, frames=round(seconds * fps), duration=seconds)
 
 
+@pytest.mark.parametrize("target,expected", [
+    ((0, 0), (1440, 2560)), ((1080, 0), (1080, 1920)), ((0, 1920), (1080, 1920)),
+    ((0, 1000), (564, 1000)), ((1000, 1000), (1000, 1000)), ((0, 4), (4, 4)),
+])
+def test_custom_video_dimensions_match_in_panel_and_request(target, expected):
+    source = video_preview._metadata(stream(width=720, height=1280), None)
+    settings = dict(SETTINGS, output_width=target[0], output_height=target[1], interpolation="Apollo", fps=48, slowmo=2)
+    info = video_preview._expected(source, settings)
+    filters = [dict(model="prob-4"), dict(model="apo-8", fps=48, slowmo=2)]
+    body, (w, h, fps, _) = video.build_request((720, 1280, 24, 120, 1000), filters, "2x source",
+                                              "H265 10-bit", "Low", *target)
+    assert (info["width"], info["height"]) == (w, h) == expected
+    assert body["output"]["resolution"] == dict(width=w, height=h)
+    assert body["source"]["resolution"] == dict(width=720, height=1280)
+    assert fps == info["fps"] == 48 and info["frames"] == 480
+    assert bool(video.aspect_warning(720, 1280, w, h)) == (target == (1000, 1000))
+
+
+@pytest.mark.parametrize("encoder,w,h", [
+    ("AV1", 16384, 8704), ("AV1", 8704, 16384), ("ProRes", 16384, 16384),
+    ("H265", 8192, 8192), ("H264", 4096, 4096),
+])
+def test_custom_encoder_limits(encoder, w, h):
+    assert video.output_size(1920, 1080, "prob-4", "1080p", encoder, w, h) == (w, h)
+    for target in ((w + 4, h), (w, h + 4)):
+        with pytest.raises(ValueError, match=encoder):
+            video.output_size(1920, 1080, "prob-4", "1080p", encoder, *target)
+
+
 @pytest.mark.parametrize("changes,message", [
     (dict(model=video.NO_UPSCALE), "turn on interpolation"),
     (dict(model="Starlight 2.7", interpolation="Aion", fps=48, slowmo=1), "Apollo or Chronos"),
@@ -62,6 +91,12 @@ def test_panel_matches_actual_request_for_portrait_video(name, resolution, motio
     (dict(model="Astra 2 (creative)", prompted=True), "450 frames"),
     (dict(interpolation="Apollo", fps=float("nan"), slowmo=1), "frame rate"),
     (dict(interpolation="Apollo", fps=30, slowmo=0), "slow motion"),
+    (dict(output_width=1366), "multiple of 4"),
+    (dict(output_height=-1), "output_height"),
+    (dict(output_width=512.5), "output_width"),
+    (dict(output_width=True), "output_width"),
+    (dict(output_height=4000, model="Starlight 2.7"), "4096"),
+    (dict(output_width=800, model=video.NO_UPSCALE, interpolation="Apollo", fps=48, slowmo=1), "source size"),
 ])
 def test_local_warnings(changes, message):
     source = video_preview._metadata(stream(width=3840, height=2160, frames=451), None)
@@ -117,6 +152,11 @@ def test_info_route_only_opens_local_media_and_returns_selected_metadata(monkeyp
                 assert info["output"] == dict(width=2560, height=1440, frames=120, fps=24, duration=5)
                 assert "clip." not in await response.text() and "private" not in await response.text()
             assert opened == ["mov", "mov", "mov", "matroska", "matroska", "avi"]
+            square = dict(SETTINGS, output_width=1920, output_height=1920)
+            response = await client.post(url, json={"file": "clip.MP4", "settings": square})
+            result = await response.json()
+            assert result["output"]["width"] == result["output"]["height"] == 1920
+            assert "aspect ratio" in result["warning"]
             response = await client.post(url, json={"file": "clip.MP4"})
             assert set(await response.json()) == {"source"}
             response = await client.post(url, json={"file": "clip.MP4", "settings": dict(SETTINGS, model=video.NO_UPSCALE)})

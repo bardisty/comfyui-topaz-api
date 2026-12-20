@@ -14,7 +14,7 @@
   <a href="#troubleshooting">Troubleshooting</a>
 </p>
 
-Upscale a photo up to 6×, restore a clip, or change its frame rate. Choose the nodes marked **(own key)** to run jobs in Topaz's cloud and pay with **Topaz credits**. ComfyUI's built-in Topaz nodes use Comfy credits.
+Upscale a photo or video to a [custom size](#custom-output-dimensions), restore a clip, or change its frame rate. Choose the nodes marked **(own key)** to run jobs in Topaz's cloud and pay with **Topaz credits**. ComfyUI's built-in Topaz nodes use Comfy credits.
 
 | | [Image Upscale](#topaz-api-image-upscale) | [Video Upscale](#topaz-api-video-upscale) |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disa
 2. Start with **Standard 2**, `scale` **2** and `max_credits` **1**. Check the output size and estimated credits on the node. If it says **Over limit**, reduce the scale or choose a smaller image.
 3. Connect `image` to **Save Image** or **Preview Image** and run the workflow. **Even a preview spends credits** for each new job. The Topaz node returns an RGB batch in input order without saving a separate file.
 
-Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension.
+Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension. For a specific size in pixels, set [custom output dimensions](#custom-output-dimensions).
 
 <details>
 <summary>How to read the image report</summary>
@@ -119,7 +119,7 @@ This screenshot uses sample job data. The report shows the delivered size, credi
 
 1. Choose a short MP4 in **Load Video**, or use **Create Video**. Connect `VIDEO` to **Topaz API: Video Upscale (own key)** under **Topaz API → Video**.
 2. Select **Proteus** in the model menu, or click [**Help me choose a model**](#models) → **Clean up everyday footage** → **Apply model**. Choose **2x source** and leave `parameters` on **Auto** and `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**.
-3. Compare **Source** and **Expected** in [Video info](#video-info). Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
+3. Compare **Source** and **Expected** in [Video info](#video-info). You can [set a custom size](#custom-output-dimensions) before checking the cost. Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
 **If the run stops, keep the request ID.** Video Upscale shows it on the node and logs it before accepting the job. Once Topaz starts processing, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
@@ -149,6 +149,21 @@ Both estimate options require your key. They send video metadata, filter setting
 **The limit applies to the top of the range.** For a quote of 3–5 credits, a limit of 4 stops the job and 5 allows it. A positive limit also stops the job if Topaz returns no usable quote. The default of **0 disables the limit**. Each clip gets its own check, including each item in a list. The check covers the initial estimate, not a cumulative budget or guaranteed final charge. Topaz [checks the file again after upload](https://developer.topazlabs.com/reference/video/create-request/create-video-request).
 
 Both nodes show the report on the canvas and return it as text. A completed video report includes the filters, dimensions, frame rates, credit estimate, request ID and path. If the estimate changes, the report shows both values.
+
+## Custom output dimensions
+
+On **Image Upscale** and **Video Upscale**, setting either `output_width` or `output_height` overrides the scale or resolution preset. Both default to **0**, so saved workflows keep their existing sizes. Check the updated credit estimate before running.
+
+| `output_width` | `output_height` | Result for a 1280 × 720 source |
+| ---: | ---: | --- |
+| 0 | 0 | Uses image `scale` or video `resolution` |
+| 1920 | 0 | 1920 × 1080, preserving proportions |
+| 0 | 1440 | 2560 × 1440, preserving proportions |
+| 2048 | 1152 | Requests 2048 × 1152 directly |
+
+**Images** use whole pixels. If you specify both sides with a different aspect ratio, [Topaz adds padding](https://developer.topazlabs.com/reference/image/enhance/enhance) to keep the whole image. Turn on **`crop_to_fill`** in the advanced controls to fill the frame by cropping the edges instead. This also works with [Wonder 4 and Bloom 2](https://developer.topazlabs.com/reference/image/enhance/enhance-generative).
+
+**Video** requires multiples of **4** for custom targets. The node rounds an automatic side to the nearest multiple of 4. For interpolation alone, leave both at **0** to keep the source size. Choose an upscale model to resize and interpolate together. [Starlight 2.7](https://developer.topazlabs.com/video-models/upscaling-and-enhancement/generative/starlight-2.7) fits the source inside the target and can deliver fewer pixels than requested. The report flags any size difference and the node saves the video as delivered.
 
 ## Recipes
 
@@ -180,7 +195,7 @@ Switching models can reset model-specific controls, including prompts. Your scal
 
 ### Images
 
-The guide compares all three models at your current scale. It uses the same dimensions and batch size as the [local estimate](#image-upscale), including manual entries. **Over limit** means the estimate exceeds your `max_credits` setting.
+The guide compares all three models at your current output size. It uses the same dimensions and batch size as the [local estimate](#image-upscale), including manual entries. **Over limit** means the estimate exceeds your `max_credits` setting.
 
 <img src="docs/images/model-guide.png" width="650" alt="Image model guide showing Standard 2 and Wonder 4 at one credit per image. Bloom 2 would cost three credits per image and exceed this workflow's limit.">
 
@@ -236,7 +251,8 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 
 | Input | What it does |
 | --- | --- |
-| `resolution` | **4K (2160p)**, **1440p**, and **1080p** target the short edge and cap the long edge at the matching 16:9 width. **2x source** doubles both dimensions. **source size** keeps them. The node preserves aspect ratio and rounds dimensions to multiples of 4. |
+| `resolution` | **4K (2160p)**, **1440p**, and **1080p** target the short edge and cap the long edge at the matching 16:9 width. **2x source** doubles both dimensions. **source size** keeps them. Presets preserve aspect ratio and round dimensions to multiples of 4. |
+| `output_width`, `output_height` | [Custom pixel targets](#custom-output-dimensions). Set one side to keep proportions. Reset both to 0 to use `resolution` again. |
 | `encoder` | H.265 10-bit (default), H.265 8-bit, H.264, and AV1 10-bit produce MP4 files. ProRes 422 HQ produces a MOV. |
 | `compression` | Low, Mid, or High for MP4 output. Low gives the largest file and best quality. This is separate from the Precision slider that repairs compression artifacts. |
 | `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. |
@@ -259,7 +275,7 @@ Topaz [prices images](https://developer.topazlabs.com/getting-started/model-pric
 <details>
 <summary>How the estimate works with connections, batches and retries</summary>
 
-The estimate reads dimensions from **Load Image** and common workflows such as **Empty Latent Image → KSampler → VAE Decode**. When the batch size is unknown, it shows credits per image. For other sources, enter the input width, height and optional batch size under **Manual**. These values only affect the estimate and aren't saved. A connected model or scale can defer the estimate until execution.
+The estimate reads dimensions from **Load Image** and common workflows such as **Empty Latent Image → KSampler → VAE Decode**. If both output dimensions are set, the node can estimate credits even when the source size is unknown. When the batch size is unknown, it shows credits per image. If prompted, enter the input width, height and optional batch size under **Manual**. These values only affect the estimate and aren't saved. A connected model or size input can defer the estimate until execution.
 
 At execution, the node checks actual input dimensions and the full batch count, including reused jobs. If Topaz reports a different cost, the report warns you and the node checks the remaining budget before submitting another image.
 
@@ -283,6 +299,7 @@ For a shorter test, **5 seconds at 24 fps** gives 120 frames. Both Starlight mod
 
 - Topaz requires the [MP4 prepared for upload](https://developer.topazlabs.com/reference/video/create-request/create-video-request) to be **under 100 GB**. The node checks the size before requesting a quote. For other formats and generated video, the converted MP4 counts.
 - Starlight 2.7 and H.264 each cap the output at **4096 pixels per side**. The node checks these limits and Astra 2's frame count before upload.
+- H.265 and the built-in presets support up to **8192 pixels per side**. For larger custom targets, the node supports **16,384 × 8704** with AV1 in either orientation and **16,384 × 16,384** with ProRes, subject to the model's limits. See [Topaz's encoder limits](https://developer.topazlabs.com/reference/video/create-request/create-video-request).
 
 ### Large video uploads
 

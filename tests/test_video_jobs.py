@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +26,7 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(video.folder_paths, "get_save_image_path", lambda *a: (str(tmp_path), "clip", 2, "video", ""))
     monkeypatch.setattr(video.InputImpl, "VideoFromFile", Path, raising=False)
     monkeypatch.setattr(video.io, "NodeOutput", lambda *args, **kwargs: (*args, kwargs["ui"]))
-    monkeypatch.setattr(jobs, "media_info", lambda path: (1920, 1080, "mov", ("PCM",)))
+    monkeypatch.setattr(jobs, "media_info", lambda path: dict(width=1920, height=1080, container="mov", audio_codecs=("PCM",)))
     monkeypatch.setattr(video, "_json", AsyncMock(side_effect=AssertionError("unexpected submission")))
     monkeypatch.setattr(video.video_upload, "upload", AsyncMock(side_effect=AssertionError("unexpected upload")))
 
@@ -86,7 +87,13 @@ def test_recovery_polls_existing_id_and_retries_without_any_paid_request(monkeyp
 
     monkeypatch.setattr(jobs, "_fetch", fetch)
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-    clip, report, ui = asyncio.run(run())
+    clip, report, metadata, ui = asyncio.run(run())
+    data = json.loads(metadata)
+    assert data["operation"] == "retrieve" and data["model"] is data["input"] is None
+    assert data["items"] == [dict(id=RID, model=None, reused=True)]
+    assert data["output"]["audio_codecs"] == ["PCM"] and data["output"]["filename"] == clip.name
+    assert data["credits"] == dict(estimated_min=3, estimated_max=5, reported=None)
+    assert "SENSITIVE" not in metadata and "local-only" not in metadata
     assert calls == [("GET", f"/video/{RID}/status", "local-only")] * 5
     assert clip.name == "clip_00002_.mov" and clip.read_bytes() == b"video"
     assert list(tmp_path.iterdir()) == [clip]
@@ -167,7 +174,7 @@ def test_transient_download_errors_restart_from_byte_zero(monkeypatch, tmp_path)
         response(307, location="/result"), response(200, [b"video"], length=5),
     ])
     monkeypatch.setattr(aiohttp.ClientSession, "get", lambda _, *a, **kw: get(*a, **kw))
-    clip, report, _ = retrieve()
+    clip, report, _, _ = retrieve()
     assert list(tmp_path.iterdir()) == [clip] and clip.read_bytes() == b"video"
     assert [c.args[0] for c in get.call_args_list] == [SIGNED] * 3 + ["https://storage.example/result"]
     assert all(c.kwargs == {"allow_redirects": False} for c in get.call_args_list)

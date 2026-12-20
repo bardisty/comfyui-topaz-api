@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 from io import BytesIO
 from types import SimpleNamespace
@@ -105,8 +106,10 @@ def test_extension_includes_all_nodes():
     async def run():
         return await (await comfy_entrypoint()).get_node_list()
 
+    from topaz_api.metadata import TopazExtractMetadata
     from topaz_api.video import TopazRetrieveVideo, TopazVideoUpscale
-    assert asyncio.run(run()) == [TopazVideoUpscale, TopazRetrieveVideo, image.TopazImageUpscale, image.TopazRetrieveImage]
+    assert asyncio.run(run()) == [TopazVideoUpscale, TopazRetrieveVideo, image.TopazImageUpscale,
+                                  image.TopazRetrieveImage, TopazExtractMetadata]
 
 
 def test_schema_supplies_live_estimate_settings():
@@ -212,7 +215,16 @@ def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch, opti
                 return await image.TopazImageUpscale.execute(Batch(), {"model": "Standard 2", "sharpen": 0.1}, 2,
                                                              **options)
 
-    result, report, ui = asyncio.run(run())
+    result, report, metadata, ui = asyncio.run(run())
+    data = json.loads(metadata)
+    assert data["media_type"] == "image" and data["operation"] == "upscale"
+    assert data["input"] == dict(width=6, height=4, channels=3)
+    assert data["output"] == dict(width=size[0], height=size[1], channels=3)
+    assert data["credits"] == dict(estimated_min=2, estimated_max=2, reported=2)
+    assert data["settings"]["sharpen"] == "0.1"
+    assert [item["id"] for item in data["items"]] == ["0", "1"]
+    assert not any(item["reused"] for item in data["items"])
+    assert "test-secret" not in metadata and "http" not in metadata
     assert uploads == [0, 0, 255] and polls == ["0", "0", "0", "1"]
     assert downloads == [0, 0, 0, 1]
     rows = history.entries(history.owner("test-secret", "default"))
@@ -263,7 +275,8 @@ def test_new_models_keep_separate_jobs_and_history_names(mock_batch):
         return asyncio.run(image.TopazImageUpscale.execute(Batch(), model, 2, 2))
 
     run(5)
-    _, report = run(5.0, prompt="stale")
+    _, report, data = run(5.0, prompt="stale")
+    assert "stale" not in data
     assert "Reused 2" in report and mock_batch.await_count == 2
     run(6)
     assert mock_batch.await_count == 4
@@ -279,7 +292,10 @@ def test_repeat_recovers_partial_batch_and_rounded_sizes_without_another_charge(
         run_batch()
     assert "Reported credits: 2" in str(exc.value)
     image._download.side_effect = None
-    output, report = run_batch(2)
+    output, report, metadata = run_batch(2)
+    data = json.loads(metadata)
+    assert data["requested"] == dict(width=12, height=8) and data["output"]["width"] == 13
+    assert all(item["reused"] for item in data["items"])
     assert output.shape == (2, 9, 13, 3) and "received 13×9" in report
     assert "Reused 2" in report
     run_batch(3)
@@ -293,12 +309,20 @@ def test_repeat_recovers_partial_batch_and_rounded_sizes_without_another_charge(
     assert mock_batch.await_count == 4
 
 
+def test_active_image_prompt_stays_out_of_metadata(mock_batch):
+    _, _, data = asyncio.run(image.TopazImageUpscale.execute(
+        Batch(), {"model": "Redefine", "prompt": "PRIVATE prompt", "seed": 23}, 2))
+    assert mock_batch.await_args.args[2]["prompt"] == "PRIVATE prompt"
+    assert "PRIVATE" not in data and "test-key" not in data
+    assert json.loads(data)["settings"]["seed"] == "23"
+
+
 def test_terminal_failures_can_be_replaced_without_repeating_completed_images(mock_batch):
     image._poll.side_effect = [{"credits": 1}, image._JobFailed("failed")]
     with pytest.raises(RuntimeError, match="failed"):
         run_batch()
     image._poll.side_effect = None
-    _, report = run_batch()
+    _, report, _ = run_batch()
     assert mock_batch.await_count == 3
     assert "one\nthree" in report
 
@@ -335,7 +359,7 @@ def test_cost_drift_stops_before_next_submission(mock_batch):
     with pytest.raises(RuntimeError, match="higher costs"):
         run_batch(2)
     assert mock_batch.await_count == 1
-    _, report = run_batch(4)
+    _, report, _ = run_batch(4)
     assert "WARNING Image 1" in report
     run_batch(2)
     assert mock_batch.await_count == 2
@@ -454,7 +478,7 @@ def test_new_id_survives_initial_status_not_found(mock_batch):
     with pytest.raises(RuntimeError, match="Process IDs: one"):
         run_batch()
     image._poll.side_effect = None
-    _, report = run_batch()
+    _, report, _ = run_batch()
     assert "one\ntwo" in report
     assert mock_batch.await_count == 2
 
@@ -507,6 +531,6 @@ def test_stop_during_rate_limit_backoff_blocks_next_post(monkeypatch):
 
 def test_partial_credit_report(mock_batch):
     image._poll.side_effect = [{"credits": 1}, {}]
-    _, report = run_batch()
+    _, report, _ = run_batch()
     assert "Topaz credits: 1 (1 unknown)" in report
     assert image._reported([None, None]) == "not reported"

@@ -6,7 +6,9 @@ If you find a security issue in Topaz API, please report it privately through Gi
 
 ## API keys
 
-All nodes read your Topaz API key from the `TOPAZ_API_KEY` environment variable or `<ComfyUI user dir>/topaz_api_key.txt`. The key stays out of node widgets, saved workflows and output metadata.
+Upscale and retrieval nodes read your Topaz API key from the `TOPAZ_API_KEY` environment variable or `<ComfyUI user dir>/topaz_api_key.txt`. The key stays out of node widgets, saved workflows and output metadata.
+
+**Extract Metadata** runs locally without credentials. The `metadata` output can contain job IDs, settings, costs and a video filename. It omits prompts, API keys, storage URLs and directory paths. Downstream nodes may save or transmit this data. Check it before sharing.
 
 - The key goes only to `api.topazlabs.com`, in the `X-API-Key` header. The node doesn't follow redirects on those requests, so a redirect can't send the key to another host.
 - **Check API key & balance** reads the configured key on the host and requests the Topaz credit balance. The ComfyUI route returns a status, the key source and credit counts. It omits the key, local path and raw Topaz response. The dialog requests a fresh check each time you open it or click Refresh. It saves no account data to workflows or browser storage.

@@ -4,6 +4,7 @@ import math
 import os
 import shutil
 import tempfile
+import time
 
 import aiohttp
 
@@ -11,7 +12,7 @@ import comfy.model_management
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from . import history, video_audio, video_jobs, video_upload
+from . import history, metadata, video_audio, video_jobs, video_upload
 from .account import credit_balance
 from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key
 from .dimensions import OutputSizeError, custom_size, size_inputs
@@ -333,13 +334,18 @@ def output_timing(duration, fps, slowmo):
     return seconds, round(seconds * fps)
 
 
+def requested_timing(body):
+    src = body["source"]
+    slowmo = next((f["slowmo"] for f in body["filters"] if "slowmo" in f), 1)
+    return output_timing(src["frameCount"] / src["frameRate"], body["output"]["frameRate"], slowmo)
+
+
 async def estimate_report(session, body, max_credits, *, include_input=False, source_audio=None):
     # This path can create an estimate, never accept a request or transfer media.
     created = await _json(session, "POST", API + "/", json=body)
     cost = credit_range(created)
     src, out = body["source"], body["output"]
-    slowmo = next((f["slowmo"] for f in body["filters"] if "slowmo" in f), 1)
-    duration, frames = output_timing(src["frameCount"] / src["frameRate"], out["frameRate"], slowmo)
+    duration, frames = requested_timing(body)
     size = out["resolution"]
     lines = [f"Topaz estimate: {credit_text(cost)}"]
     if limit_warning(cost, max_credits):
@@ -368,7 +374,7 @@ async def estimate_report(session, body, max_credits, *, include_input=False, so
     notice = aspect_warning(source["width"], source["height"], size["width"], size["height"])
     if notice:
         lines.append("WARNING " + notice)
-    return "\n".join(lines)
+    return "\n".join(lines), cost
 
 
 def _api_session(key):
@@ -377,12 +383,14 @@ def _api_session(key):
     return aiohttp.ClientSession(headers=headers, timeout=timeout, trust_env=True)
 
 
-async def _finish(session, rid, workdir, filename_prefix, *, entry, details=None, quote=None, max_credits=0,
+async def _finish(session, rid, workdir, filename_prefix, *, entry, started, plan, details=None, quote=None, max_credits=0,
                   expected_size=None, output=None, source_audio=None):
     path = os.path.join(workdir, "result")
-    status = await video_jobs.receive(session, API, rid, path, recovering=details is None, entry=entry)
+    recovering = details is None
+    status = await video_jobs.receive(session, API, rid, path, recovering=recovering, entry=entry)
     try:
-        width, height, container, delivered_audio = video_jobs.media_info(path)
+        delivered = video_jobs.media_info(path)
+        width, height, container = delivered["width"], delivered["height"], delivered["container"]
         full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
             filename_prefix, folder_paths.get_output_directory(), width, height)
         filename = f"{name}_{counter:05d}_.{container}"
@@ -397,12 +405,12 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, details=None
         details = [f"Retrieved {width}×{height} {container.upper()} from an existing job. No new render submitted."]
     if expected_size and expected_size != (width, height):
         details.append(f"WARNING Requested {expected_size[0]}×{expected_size[1]}, received {width}×{height}.")
-    details.extend(video_audio.saved_details(delivered_audio, output, source_audio))
+    details.extend(video_audio.saved_details(delivered["audio_codecs"], output, source_audio))
     cost = credit_range(status) or quote
     report = "\n".join([
         *details,
         "Topaz credit estimate: " + credit_text(cost),
-        *([f"Initial estimate: {credit_text(quote)}"] if quote and cost != quote else []),
+        *([f"Initial estimate: {credit_text(quote)}"] if not recovering and quote and cost != quote else []),
         *([f"WARNING Updated estimate exceeds max_credits ({max_credits}). Check Topaz for actual charges."]
           if max_credits and cost and cost[1] > max_credits else []),
         f"request {rid}",
@@ -410,7 +418,11 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, details=None
     ])
     logging.info("Topaz request %s saved as %s", rid, filename)
     result = ui.SavedResult(filename, subfolder, io.FolderType.output)
-    return io.NodeOutput(InputImpl.VideoFromFile(final), report,
+    data = metadata.document("video", "retrieve" if recovering else "upscale", started, **plan,
+                             items=[dict(id=rid, model=plan["model"], reused=recovering)],
+                             output=dict(delivered, filename=os.path.basename(filename)),
+                             estimate=cost, initial=None if recovering else quote)
+    return io.NodeOutput(InputImpl.VideoFromFile(final), report, data,
                          ui={**ui.PreviewVideo([result]).as_dict(), "text": (report,)})
 
 
@@ -463,7 +475,8 @@ class TopazVideoUpscale(io.ComfyNode):
                                        "or add retimed audio afterwards."),
             ],
             outputs=[io.Video.Output(display_name="video"),
-                     io.String.Output(display_name="report", tooltip="The node's report as text (it also shows on the node after a run).")],
+                     io.String.Output(display_name="report", tooltip="The node's report as text (it also shows on the node after a run)."),
+                     metadata.socket()],
             is_output_node=True,
         )
 
@@ -476,6 +489,7 @@ class TopazVideoUpscale(io.ComfyNode):
     async def execute(cls, video: Input.Video, model, resolution, interpolation, encoder, compression, filename_prefix,
                       upload_crf=10, max_credits=0, estimate_only=False, output_width=0, output_height=0,
                       audio="Copy") -> io.NodeOutput:
+        started = time.monotonic()
         check_limit(max_credits)
         video_audio.fields(audio)
         if type(estimate_only) is not bool:
@@ -495,11 +509,16 @@ class TopazVideoUpscale(io.ComfyNode):
                 (src_w, src_h, fps, frames, original.st_size), filters, resolution, encoder, compression,
                 output_width, output_height, audio)
             source_audio = () if audio == "Remove" else video_audio.probe(src_path)
+            names = [model["model"]] if model["model"] != NO_UPSCALE else []
+            if interpolation["interpolation"] != "off":
+                names.append(interpolation["interpolation"])
+            plan = metadata.video_plan(body, " + ".join(names), source_audio, *requested_timing(body))
             async with _api_session(key) as s:
                 if estimate_only:
                     from comfy_execution.graph import ExecutionBlocker
-                    report = await estimate_report(s, body, max_credits, include_input=True, source_audio=source_audio)
-                    return io.NodeOutput(ExecutionBlocker(None), report, ui={"text": (report,)})
+                    report, cost = await estimate_report(s, body, max_credits, include_input=True, source_audio=source_audio)
+                    data = metadata.document("video", "estimate", started, **plan, items=[], output=None, estimate=cost)
+                    return io.NodeOutput(ExecutionBlocker(None), report, data, ui={"text": (report,)})
 
                 # Only this request's own quote can authorize its paid acceptance.
                 created = await _json(s, "POST", API + "/", json=body)
@@ -516,10 +535,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
                              rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
                 video_jobs.announce(rid, out_w, out_h)
-                names = [model["model"]] if model["model"] != NO_UPSCALE else []
-                if interpolation["interpolation"] != "off":
-                    names.append(interpolation["interpolation"])
-                entry = await history.record(key, "video", rid, " + ".join(names), (out_w, out_h), quote)
+                entry = await history.record(key, "video", rid, plan["model"], (out_w, out_h), quote)
                 await cls._submit(s, rid, src_path, original, entry)
                 details = [
                     " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
@@ -527,7 +543,8 @@ class TopazVideoUpscale(io.ComfyNode):
                         src_w, src_h, fps, out_w, out_h, out_fps, frames, encoder),
                     *video_audio.request_details(body, source_audio),
                 ]
-                return await _finish(s, rid, workdir, filename_prefix, entry=entry, details=details, quote=quote,
+                return await _finish(s, rid, workdir, filename_prefix, entry=entry, started=started, plan=plan,
+                                     details=details, quote=quote,
                                      max_credits=max_credits, expected_size=(out_w, out_h), output=body["output"],
                                      source_audio=source_audio)
 
@@ -596,20 +613,27 @@ class TopazRetrieveVideo(io.ComfyNode):
                 io.String.Input("filename_prefix", default="video/topaz",
                                 tooltip="Path under ComfyUI's output folder. A counter and extension are added."),
             ],
-            outputs=[io.Video.Output(display_name="video"), io.String.Output(display_name="report")],
+            outputs=[io.Video.Output(display_name="video"), io.String.Output(display_name="report"), metadata.socket()],
             is_output_node=True,
         )
 
     @classmethod
     async def execute(cls, request_id, filename_prefix="video/topaz") -> io.NodeOutput:
+        started = time.monotonic()
         rid = video_jobs.request_id(request_id)
         logging.info("Retrieving Topaz request %s", rid)
         key = api_key()
         entry = await history.record(key, "video", rid, new=False)
+        original = (await history.originals(key, "video", {rid})).get(rid, {})
+        plan = dict(model=original.get("model"))
+        if original.get("width") and original.get("height"):
+            plan["requested"] = dict(width=original["width"], height=original["height"])
+        estimate = (original["low"], original["high"]) if original.get("low") is not None else None
         async with _api_session(key) as session:
             with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                              ignore_cleanup_errors=True) as workdir:
-                return await _finish(session, rid, workdir, filename_prefix, entry=entry)
+                return await _finish(session, rid, workdir, filename_prefix, entry=entry, started=started,
+                                     plan=plan, quote=estimate)
 
 
 NODES = [TopazVideoUpscale, TopazRetrieveVideo]

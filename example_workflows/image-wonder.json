@@ -39,7 +39,8 @@
       ],
       "outputs": [
         {"name": "image", "type": "IMAGE", "links": [2]},
-        {"name": "report", "type": "STRING", "links": null}
+        {"name": "report", "type": "STRING", "links": null},
+        {"name": "metadata", "type": "STRING", "links": null}
       ],
       "properties": {
         "Node name for S&R": "TopazAPIImageUpscale",

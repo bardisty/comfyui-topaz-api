@@ -19,7 +19,7 @@ import comfy.model_management
 import comfy.utils
 from comfy_api.latest import io
 
-from . import history
+from . import history, metadata
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key
 from .dimensions import custom_size, size_inputs
 from .image_models import MODEL_GUIDE, MP_PER_CREDIT, model_options, request_fields
@@ -347,7 +347,7 @@ class TopazImageUpscale(io.ComfyNode):
                               tooltip="Connect MASK from Load Image to keep transparency. White is transparent. "
                                       "Use one mask or one per image. Leave disconnected for RGBA input."),
             ],
-            outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report")],
+            outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report"), metadata.socket()],
         )
 
     @classmethod
@@ -355,6 +355,7 @@ class TopazImageUpscale(io.ComfyNode):
                       crop_to_fill=False, mask=None) -> io.NodeOutput:
         import torch
 
+        started = time.monotonic()
         name = model["model"]
         width, height, estimate = plan_batch(image.shape, name, scale, max_credits, output_width, output_height)
         if type(crop_to_fill) is not bool:
@@ -366,7 +367,7 @@ class TopazImageUpscale(io.ComfyNode):
         endpoint, fields = request_fields(model, width, height, crop_to_fill=crop)
         key = api_key()
         progress = comfy.utils.ProgressBar(batch * 100)
-        ids, costs, warnings = [], [], []
+        ids, costs, warnings, items = [], [], [], []
         each = estimate // batch
         used = reused = 0
         output = None
@@ -392,6 +393,8 @@ class TopazImageUpscale(io.ComfyNode):
                         status = await _wait(api, job, progress, index, remaining, entry)
                         cost = _credits(status)
                         costs.append(cost)
+                        items.append(dict(id=job.pid, model=name, estimated_credits=each,
+                                          reported_credits=cost, reused=not new))
                         used += each if cost is None else cost
                         if cost is not None and cost != each:
                             warnings.append(f"WARNING Image {index + 1}: Topaz reported {cost} credits, expected {each}.")
@@ -424,7 +427,11 @@ class TopazImageUpscale(io.ComfyNode):
         if alpha is not None:
             lines.append("RGBA. Reconnect the original mask in Retrieve Image to restore transparency.")
         report = "\n".join([*lines, *warnings, *ids])
-        return io.NodeOutput(torch.from_numpy(output), report, ui={"text": (report,)})
+        settings = {k: v for k, v in fields.items() if k not in ("model", "prompt", "output_width", "output_height")}
+        data = metadata.images(started, items, output, model=name, settings=settings,
+                               source=dict(width=w, height=h, channels=image.shape[3]),
+                               requested=dict(width=width, height=height))
+        return io.NodeOutput(torch.from_numpy(output), report, data, ui={"text": (report,)})
 
 
 def _process_ids(value):
@@ -480,27 +487,31 @@ class TopazRetrieveImage(io.ComfyNode):
                                  label_on="crop", label_off="letterbox",
                                  tooltip="For the mask only. Match the crop setting used in Image Upscale."),
             ],
-            outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report")],
+            outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report"), metadata.socket()],
         )
 
     @classmethod
     async def execute(cls, process_id, mask=None, crop_to_fill=False) -> io.NodeOutput:
         import torch
 
+        started = time.monotonic()
         ids = _process_ids(process_id)
         if type(crop_to_fill) is not bool:
             raise ValueError("crop_to_fill must be a boolean.")
         alpha = source_alpha(mask, len(ids))
         key = api_key()
         progress = comfy.utils.ProgressBar(len(ids) * 100)
+        originals = await history.originals(key, "image", set(ids))
         output = None
         positions = {}
         costs = []
+        items = []
         async with _sessions(key) as (api, storage):
             for index, pid in enumerate(ids):
                 _check_interrupt()
                 # Repeated frames keep their position. Download and count each original job once.
                 if pid in positions:
+                    items.append(items[positions[pid]])
                     output[index] = output[positions[pid]]
                     if alpha is not None:
                         apply_alpha(output[index, ..., 3], alpha[index], crop_to_fill)
@@ -519,6 +530,9 @@ class TopazRetrieveImage(io.ComfyNode):
                                        "No new job submitted.") from None
                 positions[pid] = index
                 costs.append(cost)
+                row = originals.get(pid, {})
+                items.append(dict(id=pid, model=row.get("model"), estimated_credits=row.get("low"),
+                                  reported_credits=cost, reused=True))
                 progress.update_absolute((index + 1) * 100)
 
         lines = [
@@ -530,7 +544,14 @@ class TopazRetrieveImage(io.ComfyNode):
         elif output.shape[3] == 4:
             lines.append("RGBA. Kept transparency from the downloaded image.")
         report = "\n".join([*lines, *ids])
-        return io.NodeOutput(torch.from_numpy(output), report, ui={"text": (report,)})
+        targets = {(originals[pid]["width"], originals[pid]["height"]) for pid in positions if pid in originals}
+        requested = None
+        if len(originals) == len(positions) and len(targets) == 1:
+            w, h = targets.pop()
+            if w and h:
+                requested = dict(width=w, height=h)
+        data = metadata.images(started, items, output, requested=requested)
+        return io.NodeOutput(torch.from_numpy(output), report, data, ui={"text": (report,)})
 
 
 NODES = [TopazImageUpscale, TopazRetrieveImage]

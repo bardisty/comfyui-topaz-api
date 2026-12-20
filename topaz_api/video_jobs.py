@@ -1,6 +1,7 @@
 """Read existing video jobs. No submission, upload or cancellation calls belong here."""
 import asyncio
 import logging
+import math
 import re
 import threading
 import time
@@ -183,4 +184,18 @@ def media_info(path):
         stream = media.streams.video[0]
         brand = media.metadata.get("major_brand", "").strip()
         container = "mov" if brand == "qt" or stream.codec_context.name == "prores" else "mp4"
-        return stream.width, stream.height, container, video_audio.tracks(media.streams.audio)
+        # Optional timing must never make an otherwise usable download fail.
+        timing = dict(fps=None, frames=None, duration_seconds=None)
+        try:
+            fps = float(stream.average_rate or 0)
+            duration = float(stream.duration * stream.time_base) if stream.duration and stream.time_base else 0
+            if fps > 0 and math.isfinite(fps):
+                timing["fps"] = fps
+            if stream.frames and stream.frames > 0:
+                timing["frames"] = stream.frames
+            if duration > 0 and math.isfinite(duration):
+                timing["duration_seconds"] = duration
+        except (ArithmeticError, ValueError, TypeError, av.FFmpegError):
+            pass
+        return dict(width=stream.codec_context.width, height=stream.codec_context.height, container=container, **timing,
+                    audio_codecs=video_audio.tracks(media.streams.audio))

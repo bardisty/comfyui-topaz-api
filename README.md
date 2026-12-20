@@ -8,6 +8,7 @@
   <a href="#topaz-api-image-upscale">Image</a>&emsp;
   <a href="#topaz-api-video-upscale">Video</a>&emsp;
   <a href="#recipes">Workflows</a>&emsp;
+  <a href="#job-metadata">Metadata</a>&emsp;
   <a href="#models">Models</a>&emsp;
   <a href="#costs-and-limits">Costs</a>&emsp;
   <a href="#job-history">Job history</a>&emsp;
@@ -176,6 +177,31 @@ Both estimate options require your key. They send video metadata, filter setting
 
 Both nodes show the report on the canvas and return it as text. A completed video report includes the filters, dimensions, frame rates, credit estimate, request ID and path. If the estimate changes, the report shows both values.
 
+## Job metadata
+
+Both upscale nodes and both retrieval nodes return `metadata` as JSON alongside the media and the readable `report`. Connect it to **Topaz API: Extract Metadata** to use one value in your workflow. Extraction runs locally without an API key. Running an upstream upscale can still spend credits.
+
+**Try the [credit estimate workflow](example_workflows/video-metadata.json).** Select a video, check that `estimate_only` is on, then run the workflow. **Extract Metadata** reads **Estimated credits (max)** and sends the `integer` output to **Preview Any**. Clicking **Estimate credits** alone only updates the panel.
+
+| To get | Choose | Connect |
+| --- | --- | --- |
+| A request or process ID | **Job ID** | `text`. For a batch, `index` 0 selects the first image. **All job IDs** returns one per line. |
+| The size Topaz delivered | **Output width** or **Output height** | `integer`. Use **Requested width** or **Requested height** for estimates. |
+| The saved video name | **Output filename** | `text`. The directory is omitted. |
+| Video timing | **Output fps** or **Output duration (seconds)** | `number`. **Elapsed seconds** measures this node run, including local work and transfers. |
+| A batch charge | **Reported credits** | `integer`. Counts each original image job once, including reused jobs. Use **Item reported credits** for one image. |
+
+The `text` output works for every available field. `integer` accepts integers and `number` accepts numeric values. Missing or incompatible values skip the connected branch. `available` is false for missing data and true for a real zero. Video credits are estimates. A batch with an unknown charge has no reported total.
+
+<details>
+<summary>JSON format and privacy</summary>
+
+Version 1 includes `schema_version`, `media_type`, `operation` (upscale, retrieve or estimate), `model`, `settings`, `input`, `requested`, `output`, `credits`, `items` and `elapsed_seconds`. Image settings use the values sent in the form. For video, `input` describes the prepared upload. The `credits` object separates `estimated_min`, `estimated_max` and `reported`. Unknown values are null. Retrieval can fill in the model and requested size from local history.
+
+Each item has an `id`, `model` and `reused` flag. Image items also include `estimated_credits` and `reported_credits`, in batch order. An estimate has no items or delivered output. Check job IDs and filenames before sharing metadata.
+
+</details>
+
 ## Custom output dimensions
 
 On **Image Upscale** and **Video Upscale**, setting either `output_width` or `output_height` overrides the scale or resolution preset. Both default to **0**, so saved workflows keep their existing sizes. Check the updated credit estimate before running.
@@ -195,7 +221,7 @@ On **Image Upscale** and **Video Upscale**, setting either `output_width` or `ou
 
 Find the [example workflows](example_workflows/) in ComfyUI's [Workflow Templates](https://docs.comfy.org/interface/features/template) or open a link below and choose **Download raw file** on GitHub. Drag the JSON file onto the canvas and select your own input.
 
-**Opening a workflow is free.** The four Image Upscale examples submit paid jobs with limits for one 1024 × 1024 image. The four Video Upscale examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack. The two retrieval examples only use existing jobs.
+**Opening a workflow is free.** The four Image Upscale examples submit paid jobs with limits for one 1024 × 1024 image. The Video Upscale examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack. The two retrieval examples only use existing jobs.
 
 | Image workflow | Use it for | Starting settings |
 | --- | --- | --- |
@@ -208,6 +234,7 @@ Find the [example workflows](example_workflows/) in ComfyUI's [Workflow Template
 | Video workflow | Use it for | Starting settings |
 | --- | --- | --- |
 | [Proteus](example_workflows/video-proteus.json) | Clean up and enlarge a clip | **Auto**, **2x source**. Choose **source size** for cleanup alone. |
+| [Extract Metadata](example_workflows/video-metadata.json) | Send the upper credit estimate to Preview Any | Keep `estimate_only` **on** and run the workflow. |
 | [Starlight 2.7](example_workflows/video-starlight.json) | Restore AI footage at 4K | **4K (2160p)**, `sharpness` **4**. Lower it for a softer result. |
 | [Interpolation only](example_workflows/video-interpolation.json) | Convert 24 fps to 60 fps at the original size | **None (interpolation only)**, **Chronos**, `fps` **60**, `slowmo` **1**. |
 | [Upscale and interpolate](example_workflows/video-upscale-interpolation.json) | Double a 24 fps clip's dimensions and frame rate | **Proteus**, **2x source**, **Apollo**, `fps` **48**, `slowmo` **1**. |

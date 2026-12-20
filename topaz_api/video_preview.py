@@ -152,7 +152,7 @@ async def preview(request):
     try:
         async with aiohttp.ClientSession(headers={"X-API-Key": key, "accept": "application/json"},
                                          timeout=aiohttp.ClientTimeout(total=30), trust_env=True) as session:
-            report = await estimate_report(session, body, limit, source_audio=source_audio)
+            report, _ = await estimate_report(session, body, limit, source_audio=source_audio)
     except TopazHTTPError as exc:
         return web.json_response({"error": f"Topaz declined the estimate (HTTP {exc.status}). Check the key and settings."},
                                  status=502)

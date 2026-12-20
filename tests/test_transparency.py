@@ -63,7 +63,7 @@ def test_load_image_mask_and_embedded_alpha_share_only_rgb_and_restore_soft_edge
     rgb[0, :, 0] = [0, 1, 0]  # Hidden green must not enter the request or bleed into red.
     alpha = tensor([[[0, 1, 128, 255], [0, 254, 127, 255]]]) / 255
     mask = 1 - alpha
-    output, report = upscale(rgb, mask)
+    output, report, _ = upscale(rgb, mask)
     assert "RGBA" in report and "Retrieve Image" in report
     assert output.shape == (1, 2, 4, 4) and output.dtype == np.float32
     np.testing.assert_allclose(output[..., :3], 123 / 255)
@@ -79,7 +79,7 @@ def test_load_image_mask_and_embedded_alpha_share_only_rgb_and_restore_soft_edge
     rgba = tensor(np.concatenate((rgb, alpha[..., None]), axis=-1))
     rgba[0, :, 0, :3] = [0, 0, 1]
     rgba[0, 0, 2, 3] = 0.25
-    second, report = upscale(rgba)
+    second, report, _ = upscale(rgba)
     assert "Reused 1" in report and second[0, 0, 2, 3] == pytest.approx(64 / 255)
     image._submit.assert_awaited_once()
     # Revealing a hidden pixel changes the actual uploaded RGB, requiring its own job.
@@ -90,8 +90,8 @@ def test_load_image_mask_and_embedded_alpha_share_only_rgb_and_restore_soft_edge
 
 def test_opaque_load_image_placeholder_preserves_rgb_and_existing_submission():
     source = tensor(np.ones((1, 2, 4, 3)))
-    output, _ = upscale(source)
-    again, report = upscale(source, tensor(np.zeros((1, 64, 64))))
+    output, _, _ = upscale(source)
+    again, report, _ = upscale(source, tensor(np.zeros((1, 64, 64))))
     assert output.shape[-1] == 3 and "Reused 1" in report
     np.testing.assert_array_equal(output, again)
     image._submit.assert_awaited_once()
@@ -100,9 +100,9 @@ def test_opaque_load_image_placeholder_preserves_rgb_and_existing_submission():
 def test_connected_mask_takes_precedence_over_downloaded_alpha():
     image._download.return_value = np.zeros((2, 4, 4), np.uint8)
     mask = tensor(np.full((2, 4), 0.25))
-    output, _ = retrieve("one", mask)
+    output, _, _ = retrieve("one", mask)
     np.testing.assert_allclose(output[..., 3], 191 / 255)
-    rgb, _ = upscale(tensor(np.zeros((1, 2, 4, 3))))
+    rgb, _, _ = upscale(tensor(np.zeros((1, 2, 4, 3))))
     assert rgb.shape == (1, 2, 4, 3)
 
 
@@ -132,7 +132,7 @@ def test_custom_aspect_and_recovery_match_with_one_mask_for_batch(crop):
     source = tensor(np.zeros((2, 4, 8, 3)))
     mask = tensor(np.ones((4, 8)))
     mask[:, 2:6] = 0
-    result, _ = upscale(source, mask, output_width=4, output_height=4, crop_to_fill=crop)
+    result, _, _ = upscale(source, mask, output_width=4, output_height=4, crop_to_fill=crop)
     if crop:
         np.testing.assert_array_equal(result[..., 3], 1)
     else:
@@ -141,7 +141,7 @@ def test_custom_aspect_and_recovery_match_with_one_mask_for_batch(crop):
     np.testing.assert_array_equal(result[0], result[1])
     assert image._submit.await_count == 2
     image._recent.clear()
-    recovered, report = retrieve("one,two", mask, crop_to_fill=crop)
+    recovered, report, _ = retrieve("one,two", mask, crop_to_fill=crop)
     np.testing.assert_array_equal(recovered, result)
     assert "RGBA" in report and image._submit.await_count == 2
 
@@ -150,13 +150,13 @@ def test_per_frame_masks_and_repeated_ids_follow_delivered_size_and_order():
     image._download.return_value = np.full((3, 6, 3), 128, np.uint8)
     source = tensor(np.ones((2, 2, 4, 3)))
     masks = tensor([np.ones((2, 4)), np.zeros((2, 4))])
-    output, report = upscale(source, masks)
+    output, report, _ = upscale(source, masks)
     assert output.shape == (2, 3, 6, 4) and "received 6×3" in report
     np.testing.assert_array_equal(output[0, ..., 3], 0)
     np.testing.assert_array_equal(output[1, ..., 3], 1)
     with Image.open(BytesIO(image._submit.await_args_list[0].args[-1])) as hidden:
         assert hidden.getbbox() is None
-    recovered, report = retrieve("one,one", masks)
+    recovered, report, _ = retrieve("one,one", masks)
     np.testing.assert_array_equal(recovered, output)
     assert image._download.await_count == 3 and "Original Topaz credits: 1" in report
     with pytest.raises(ValueError, match="one mask"):

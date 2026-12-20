@@ -27,7 +27,7 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(video.io, "NodeOutput", lambda *args, **kwargs: (*args, kwargs["ui"]))
     monkeypatch.setattr(jobs, "media_info", lambda path: (1920, 1080, "mov"))
     monkeypatch.setattr(video, "_json", AsyncMock(side_effect=AssertionError("unexpected submission")))
-    monkeypatch.setattr(video.TopazVideoUpscale, "_put", AsyncMock(side_effect=AssertionError("unexpected upload")))
+    monkeypatch.setattr(video.video_upload, "upload", AsyncMock(side_effect=AssertionError("unexpected upload")))
 
 
 def retrieve(rid=RID):

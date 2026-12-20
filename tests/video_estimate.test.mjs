@@ -92,13 +92,13 @@ test("new selections, disconnects and failed reads cannot show stale metadata", 
   source.widgets[0].value = "other.mp4";
   const second = info.refresh();
   assert.ok(pending[0].signal.aborted);
-  pending[1].resolve(reply({ source: { ...details.source, estimated: true, size: 500e6 }, warning: "Check the model." }));
+  pending[1].resolve(reply({ source: { ...details.source, estimated: true, size: 100e9 }, warning: "Check the model." }));
   await second;
   pending[0].resolve(reply());
   await first;
   assert.equal(info.rows[2][1].textContent, "≈ 120");
   assert.equal(info.rows[2][2].textContent, "—");
-  assert.match(info.warning.textContent, /500 MB.*Check the model/);
+  assert.match(info.warning.textContent, /100 GB.*Check the model/);
   source.widgets[0].value = "bad.mp4";
   const third = info.refresh();
   assert.equal(info.rows[2][1].textContent, "—");
@@ -114,6 +114,19 @@ test("new selections, disconnects and failed reads cannot show stale metadata", 
   await last;
   assert.ok(pending[3].signal.aborted);
   assert.equal(info.rows[0][1].textContent, "—");
+});
+
+test("large MP4s use automatic uploads and only the prepared MP4 has a size limit", async () => {
+  const { node, source } = graph();
+  const info = new VideoInfo(node);
+  for (const [file, size, label] of [["clip.mp4", 500e6, "500.00 MB"], ["large.MP4", 1.2e9, "1.20 GB"],
+                                     ["convert.mov", 105e9, "105.00 GB"]]) {
+    source.widgets[0].value = file;
+    api.fetchApi = async () => reply({ ...details, source: { ...details.source, size } });
+    await info.refresh();
+    assert.ok(info.details.textContent.includes(label));
+    assert.equal(info.warning.textContent, "");
+  }
 });
 
 test("refresh rereads a replaced file and clears its quote without asking Topaz again", async () => {

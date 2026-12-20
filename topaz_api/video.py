@@ -11,9 +11,9 @@ import comfy.model_management
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from . import video_jobs
+from . import video_jobs, video_upload
 from .account import credit_balance
-from .client import TopazHTTPError, _https, _interrupted, _json, api_key
+from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key
 
 API = "https://api.topazlabs.com/video"
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
@@ -236,6 +236,7 @@ def output_size(src_w, src_h, first_filter, resolution, venc):
 
 def build_request(video_meta, filters, resolution, encoder, compression):
     src_w, src_h, fps, frames, size = video_meta
+    video_upload.check_size(size)
     num = lambda x: int(x) if float(x).is_integer() else float(x)
     fps = num(fps)
     for f in filters:
@@ -446,8 +447,9 @@ class TopazVideoUpscale(io.ComfyNode):
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                          ignore_cleanup_errors=True) as workdir:
             src_path = cls._upload_file(video, workdir, upload_crf)
+            original = os.stat(src_path)
             body, (out_w, out_h, out_fps, _) = build_request(
-                (src_w, src_h, fps, frames, os.path.getsize(src_path)), filters, resolution, encoder, compression)
+                (src_w, src_h, fps, frames, original.st_size), filters, resolution, encoder, compression)
             async with _api_session(key) as s:
                 if estimate_only:
                     from comfy_execution.graph import ExecutionBlocker
@@ -469,7 +471,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
                              rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
                 video_jobs.announce(rid, out_w, out_h)
-                await cls._submit(s, rid, src_path)
+                await cls._submit(s, rid, src_path, original)
                 details = [
                     " + ".join("%s %s" % (f["model"], {k: v for k, v in f.items() if k != "model"} or "") for f in filters),
                     "%dx%d @ %g fps -> %dx%d @ %g fps, %d source frames, %s" % (
@@ -477,28 +479,35 @@ class TopazVideoUpscale(io.ComfyNode):
                 ]
                 return await _finish(s, rid, workdir, filename_prefix, details=details, quote=quote, max_credits=max_credits)
 
-    @classmethod
-    async def _submit(cls, session, rid, src_path):
+    @staticmethod
+    async def _submit(session, rid, src_path, original):
+        def check():
+            if _interrupted():
+                raise comfy.model_management.InterruptProcessingException(
+                    f"Stopped uploading Topaz request {rid}. Check the request in Topaz before submitting again.")
+
         stage = "acceptance"
         try:
-            accepted = await _json(session, "PATCH", f"{API}/{rid}/accept")
-            urls = accepted.get("urls")
-            if not isinstance(urls, list) or not urls:
-                raise ValueError("Missing upload URL")
-            if len(urls) > 1:
-                raise RuntimeError(f"Topaz asked for a {len(urls)}-part upload. Only single-part uploads "
-                                   "(files under 500 MB) are supported.")
-            stage = "upload"
-            etag = await cls._put(urls[0], src_path)
+            with open(src_path, "rb") as source:
+                video_upload.check_source(source, original)
+                check()
+                accepted = await _json(session, "PATCH", f"{API}/{rid}/accept")
+                stage = "upload"
+                results = await _interruptible(
+                    video_upload.upload(source, original, accepted.get("urls"), rid, check), check)
+            check()
             stage = "upload confirmation"
             await _json(session, "PATCH", f"{API}/{rid}/complete-upload/",
-                        json={"uploadResults": [{"partNum": 1, "eTag": etag}]})
-        except (TopazHTTPError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, AttributeError, TypeError) as exc:
+                        json={"uploadResults": results})
+        except (comfy.model_management.InterruptProcessingException, asyncio.CancelledError):
+            logging.warning("Stopped during %s. Check Topaz request %s before submitting again.", stage, rid)
+            raise
+        except video_upload.UploadError as exc:
+            raise RuntimeError(f"{exc} Check request {rid} in Topaz before submitting again.") from None
+        except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, AttributeError, TypeError) as exc:
             code = f" (HTTP {exc.status})" if isinstance(exc, TopazHTTPError) else ""
             raise RuntimeError(f"Topaz {stage} could not be confirmed{code}. Check request {rid} in Topaz. "
                                "If processing started, use Retrieve Video. Resubmitting may charge twice.") from None
-        except RuntimeError as exc:
-            raise RuntimeError(f"{exc} Check request {rid} in Topaz before submitting again.") from None
 
     @staticmethod
     def _upload_file(video, workdir, crf):
@@ -508,24 +517,6 @@ class TopazVideoUpscale(io.ComfyNode):
         path = os.path.join(workdir, "source.mp4")
         video.save_to(path, format=Types.VideoContainer.MP4, codec=Types.VideoCodec.H264, crf=crf)
         return path
-
-    @staticmethod
-    async def _put(url, path):
-        _https(url, "upload")
-        timeout = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=1800)
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as s:  # presigned URL: no API key here
-            with open(path, "rb") as f:
-                # not following a redirect keeps the video going only to the host Topaz named
-                async with s.put(url, data=f, headers={"Content-Type": "video/mp4"}, allow_redirects=False) as r:
-                    if 300 <= r.status < 400:
-                        raise RuntimeError("Topaz upload answered with a redirect (%d); the node doesn't follow it"
-                                           % r.status)
-                    if r.status >= 400:
-                        raise RuntimeError(f"Topaz upload failed (HTTP {r.status}).")
-                    etag = r.headers.get("ETag") or r.headers.get("etag")
-        if not etag:
-            raise RuntimeError("Topaz upload returned no ETag")
-        return etag
 
 
 class TopazRetrieveVideo(io.ComfyNode):

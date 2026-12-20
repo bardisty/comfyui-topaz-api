@@ -46,7 +46,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "comfy_execution.graph", SimpleNamespace(ExecutionBlocker=lambda msg: "blocked"))
     monkeypatch.setattr(video, "_json", AsyncMock())
     monkeypatch.setattr(account, "_json", video._json)
-    monkeypatch.setattr(video.TopazVideoUpscale, "_put", AsyncMock(return_value="etag"))
+    monkeypatch.setattr(video.video_upload, "_put", AsyncMock(return_value=(200, "etag")))
     monkeypatch.setattr(video_jobs, "_interrupted", lambda: False)
     monkeypatch.setattr(video_jobs, "_json", video._json)
     monkeypatch.setattr(video_jobs, "_download", AsyncMock())
@@ -67,7 +67,7 @@ def test_capped_run_requires_valid_range(setup, cost, tmp_path):
     with pytest.raises(ValueError, match="valid credit estimate"):
         run(setup, max_credits=10)
     assert video._json.await_count == 1
-    video.TopazVideoUpscale._put.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
     assert not list(tmp_path.iterdir())
 
 
@@ -77,6 +77,16 @@ def test_invalid_controls_fail_before_request(setup, options):
     with pytest.raises(ValueError):
         run(setup, **options)
     video._json.assert_not_awaited()
+
+
+@pytest.mark.parametrize("estimate_only", [True, False])
+def test_converted_mp4_size_checked_before_quote(setup, monkeypatch, tmp_path, estimate_only):
+    monkeypatch.setattr(video.video_upload, "SIZE_LIMIT", len(b"local conversion"))
+    with pytest.raises(ValueError, match="under 100 GB"):
+        run(setup, estimate_only=estimate_only)
+    video._json.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
+    assert not list(tmp_path.iterdir())
 
 
 def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, tmp_path):
@@ -90,7 +100,7 @@ def test_estimate_only_checks_upper_bound_and_balance_without_accepting(setup, t
     assert "2560×1440 @ 48 fps, ~480 frames, 10.00 s" in report
     assert [c.args[1:] for c in video._json.await_args_list] == [("POST", video.API + "/"), ("GET", account.BALANCE_API)]
     assert video._json.await_args_list[0].kwargs["json"]["source"]["size"] == len(b"local conversion")
-    video.TopazVideoUpscale._put.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
     video_jobs._download.assert_not_awaited()
     assert not list(tmp_path.iterdir())
 
@@ -105,7 +115,7 @@ def test_new_quote_rechecked_for_paid_run_even_after_successful_preview(setup):
     with pytest.raises(ValueError, match="1–5 credits.*max_credits.*4.*No credits reserved"):
         run(setup, max_credits=4)
     assert [c.args[1] for c in video._json.await_args_list] == ["POST", "GET", "POST"]
-    video.TopazVideoUpscale._put.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
 
 
 @pytest.mark.parametrize("options,quote", [({}, None), ({"max_credits": 0}, [5, 500]),
@@ -154,7 +164,7 @@ def test_ambiguous_upload_confirmation_recovers_by_id_without_another_submission
     assert Path(clip.path).read_bytes() == b"result" and RID in report
     assert [c.args[1] for c in video._json.await_args_list] == ["POST", "PATCH", "PATCH", "GET"]
     assert video._json.await_args.args[2] == f"{video.API}/{RID}/status"
-    video.TopazVideoUpscale._put.assert_awaited_once()
+    video.video_upload._put.assert_awaited_once()
 
 
 def test_invalid_request_id_stops_before_acceptance(setup):
@@ -162,7 +172,7 @@ def test_invalid_request_id_stops_before_acceptance(setup):
     with pytest.raises(RuntimeError, match="invalid request ID"):
         run(setup)
     assert video._json.await_count == 1
-    video.TopazVideoUpscale._put.assert_not_awaited()
+    video.video_upload._put.assert_not_awaited()
 
 
 def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_path):
@@ -181,6 +191,10 @@ def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_
             for name in ["../clip.mp4", "nested/clip.mp4", "D:clip.mp4", "clip.mov", "missing.mp4", None]:
                 response = await client.post(url, json=dict(settings, file=name))
                 assert response.status == 400
+            with monkeypatch.context() as patch:
+                patch.setattr(video.video_upload, "SIZE_LIMIT", len(b"0000ftypvideo bytes"))
+                response = await client.post(url, json=dict(settings, file="clip.mp4"))
+                assert response.status == 400 and "under 100 GB" in (await response.json())["error"]
             video._json.assert_not_awaited()
             video._json.side_effect = [{"requestId": "unpaid", "estimates": {"cost": [0, 0]}},
                                        {"available_credits": 0}]

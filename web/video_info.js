@@ -32,7 +32,8 @@ export function infoData(node, file = loadedFile(node)) {
 function fileSize(bytes) {
   if (bytes < 1000) return bytes + " B";
   if (bytes < 1e6) return (bytes / 1000).toFixed(1) + " kB";
-  return (bytes / 1e6).toFixed(2) + " MB";
+  if (bytes < 1e9) return (bytes / 1e6).toFixed(2) + " MB";
+  return (bytes / 1e9).toFixed(2) + " GB";
 }
 
 function values(meta, expected) {
@@ -135,7 +136,7 @@ export class VideoInfo {
       const details = [format, fileSize(source.size), source.codec?.toUpperCase(),
         source.audio ? "Audio" : "No audio"].filter(Boolean).join("   ");
       const notices = [];
-      if (format === "MP4" && source.size >= 500e6) notices.push("Trim or compress the MP4 below 500 MB before running.");
+      if (format === "MP4" && source.size >= 100e9) notices.push("Topaz requires an MP4 under 100 GB.");
       if (warning) notices.push(warning);
       else if (!data.settings) notices.push("A connected setting determines the output at run time.");
       this.display(source, output, details, notices.join(" "));

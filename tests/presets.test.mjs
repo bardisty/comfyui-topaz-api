@@ -28,10 +28,17 @@ function storage() {
       const data = files.get(this.user + "/" + path);
       return data ? Response.json(data) : new Response(null, { status: 404 });
     },
-    async storeUserData(path, data, options) {
-      assert.ok(options.stringify && options.throwOnError);
-      files.set(this.user + "/" + path, structuredClone(data));
-      return Response.json(path);
+    async fetchApi(url, options) {
+      assert.equal(options.method, "POST");
+      assert.match(url, /^\/topaz-api\/presets\/(image|video)$/);
+      const kind = url.split("/").at(-1);
+      const key = this.user + "/topaz-api/" + kind + "-presets.json";
+      const { expected, presets } = JSON.parse(options.body);
+      if (JSON.stringify(files.get(key)?.presets ?? []) !== JSON.stringify(expected)) {
+        return new Response(null, { status: 409 });
+      }
+      files.set(key, { version: 1, kind, presets });
+      return new Response(null, { status: 204 });
     },
   };
 }
@@ -92,9 +99,21 @@ test("duplicate names, stale changes and failed reads cannot overwrite a library
   for (const response of [new Response(null, { status: 403 }), Response.json({}), Response.json(portable),
     Response.json({ version: 2, kind: "image", presets: [] }), new Response("{")]) {
     api.getUserData = async () => response;
-    await assert.rejects(lib.edit(items, item, null));
+    await assert.rejects(lib.read());
   }
   assert.deepEqual(api.files, original);
+});
+
+test("concurrent editors cannot silently replace each other's changes", async () => {
+  const api = storage();
+  const first = library(api), second = library(api);
+  const a = await first.read(), b = await second.read();
+  const results = await Promise.allSettled([
+    first.edit(a, null, item), second.edit(b, null, { ...item, name: "Frost" }),
+  ]);
+  assert.deepEqual(results.map(result => result.status), ["fulfilled", "rejected"]);
+  assert.match(results[1].reason.message, /changed.*Reopen/);
+  assert.deepEqual(await second.read(), [item]);
 });
 
 test("a retired model can be deleted without losing compatible presets", async () => {

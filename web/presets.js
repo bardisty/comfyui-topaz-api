@@ -104,11 +104,10 @@ export class PresetLibrary {
     return blob;
   }
 
-  // ComfyUI scopes user data to the active profile and writes files atomically.
-  // Re-read before an edit so a stale dialog can't replace changes from another tab.
   async read() {
     if (this.api.user !== this.profile) throw new PresetError("Profile changed. Reopen the model guide.");
     const response = await this.api.getUserData(this.path, { cache: "no-store" });
+    if (this.api.user !== this.profile) throw new PresetError("Profile changed. Reopen the model guide.");
     if (response.status === 404) return [];
     if (!response.ok) throw new PresetError("Could not load presets. Reopen My Presets to retry.");
     const data = await response.json();
@@ -130,13 +129,15 @@ export class PresetLibrary {
       next.push(replacement);
     }
     next.sort((a, b) => a.name.localeCompare(b.name));
-    const latest = await this.read();
-    if (JSON.stringify(latest) !== JSON.stringify(items) || this.api.user !== this.profile) {
-      throw new PresetError("Presets changed. Reopen My Presets before editing.");
-    }
-    const data = { version: 1, kind: this.kind, presets: next };
-    const response = await this.api.storeUserData(this.path, data, { stringify: true, throwOnError: true });
-    if (response?.ok === false) throw new PresetError("Could not save presets. Check the ComfyUI user directory.");
+    if (this.api.user !== this.profile) throw new PresetError("Profile changed. Reopen the model guide.");
+    // Compare against the exact list this editor opened, inside the host's write lock.
+    const response = await this.api.fetchApi("/topaz-api/presets/" + this.kind, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ expected: items, presets: next }),
+    });
+    if (this.api.user !== this.profile) throw new PresetError("Profile changed. Reopen the model guide.");
+    if (response.status === 409) throw new PresetError("Presets changed. Reopen My Presets before editing.");
+    if (!response.ok) throw new PresetError("Could not save presets. Check the ComfyUI user directory.");
     return next;
   }
 }

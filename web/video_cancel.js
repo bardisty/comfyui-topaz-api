@@ -37,7 +37,7 @@ function validEstimate(data) {
 
 // Only explicit clicks open the dialog. The frozen ID and one-use confirmation
 // never become node inputs, including when the graph changes behind the dialog.
-export function reviewCancellation(value, connected = false, onCanceled) {
+export function reviewCancellation(value, connected = false, onStatus) {
   if (document.querySelector("dialog.topaz-cancel[open]")) return;
   const id = typeof value === "string" ? value.trim().toLowerCase() : "";
   const dialog = document.createElement("dialog");
@@ -119,7 +119,7 @@ export function reviewCancellation(value, connected = false, onCanceled) {
       if (!response.ok || !validEstimate(data)) {
         const code = response.ok ? data.status : data.error;
         showMessage(Object.hasOwn(messages, code) ? code : fallback);
-        if (response.ok && ["submitted", "canceling", "canceled"].includes(code)) onCanceled?.();
+        if (response.ok && ["submitted", "canceling", "canceled", "complete", "failed"].includes(code)) onStatus?.(code);
         return;
       }
       token = data.confirmation;
@@ -165,8 +165,9 @@ export function reviewButton(id) {
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = label;
-  button.onclick = () => reviewCancellation(id, false, () => {
-    button.textContent = "Cancellation requested";
+  button.onclick = () => reviewCancellation(id, false, status => {
+    const labels = { complete: "Video complete", failed: "Video failed", canceled: "Video canceled" };
+    button.textContent = labels[status] ?? "Cancellation requested";
     button.disabled = true;
   });
   return button;

@@ -11,7 +11,8 @@ export function loadedFile(node) {
   if (source?.comfyClass !== "LoadVideo" || source.mode || source.isUploading) return null;
   if (source.inputs?.some((_, j) => linked(source, j))) return null;
   const file = source.widgets?.find(w => w.name === "file")?.value;
-  return typeof file === "string" && /\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(file) ? file : null;
+  // The host only inspects direct children of the input directory.
+  return typeof file === "string" && /^[^/\\:\0]+\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(file) ? file : null;
 }
 
 const fields = new Set(["model", "model.prompt", "resolution", "output_width", "output_height", "encoder", "interpolation",

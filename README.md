@@ -156,7 +156,7 @@ New nodes and older workflows default to `estimate_only` **off**. A paid run che
 3. Compare **Source** and **Expected** in [Video info](#video-info). You can [set a custom size](#custom-output-dimensions) and [choose what happens to the audio](#video-audio). Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
 
-**If the run stops, keep the request ID.** Video Upscale logs the ID before asking Topaz to reserve credits and shows it on the node after acceptance. Once processing starts, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
+**If the run stops, keep the request ID.** Video Upscale logs the ID before asking Topaz to reserve credits. After acceptance, the ID and **Review cancellation…** appear on the node, including inside a subgraph. Once processing starts, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
 
 ### Video test renders
 
@@ -171,7 +171,9 @@ Use **Test clip** to check a difficult shot before paying for the whole video. P
 
 `start_seconds` counts from the start of the connected video, including any upstream trim. Set `duration_seconds` to **0.1–60 seconds**. The range must fit inside the input and include at least one frame. If the node can't prepare or verify the clip, it stops before requesting a quote or uploading anything.
 
-**Source** shows the whole file. **Expected** shows the test output, including interpolation and slow motion. Frame boundaries can affect the exact duration. The report shows the selected range, and the quote uses the prepared MP4. ComfyUI can re-encode audio during trimming. Choose [Remove](#video-audio) to keep audio off the upload.
+**Source** shows the whole file. **Expected** shows the test output, including interpolation and slow motion. The node rounds the start forward and the end back to keep whole frames inside your selection. At 24 fps, the first 0.1 seconds give you two frames, about 0.083 seconds. The report shows the selected range and the prepared clip's measured duration and frame rate. The quote uses the prepared MP4.
+
+ComfyUI can re-encode audio during trimming. Choose [Remove](#video-audio) to keep audio off the upload. If you already rendered a clip with a partial frame, use [Retrieve Video](#recovering-video-jobs) with its request ID to get that result. A change to the clip length can cause a new charge.
 
 ### Video info
 
@@ -315,6 +317,7 @@ Presets include model controls such as seeds and advanced sliders. Output size, 
 - **Update from node** replaces the selected preset with the node's current settings after confirmation. **Duplicate** keeps the original. **Rename** and **Delete** leave existing workflows unchanged.
 - **Export JSON** downloads the selected preset. Use **Import JSON** on the same kind of node to review and save it under an unused name. Importing leaves the node untouched.
 - **Prompts are optional.** Check **Include prompt** to save or share one. Anyone using the same profile can see saved prompts. Applying a preset without a prompt keeps the current text if the model stays the same. Changing models can reset it.
+- **Presets changed** means another editor saved to the same list first. Reopen **My Presets** to load those changes, then retry your edit.
 
 ### Images
 
@@ -573,7 +576,7 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | I see an estimate but the job fails | The image estimate runs locally. Use [Check API key & balance](#check-your-key-and-balance) to verify the key and compare the estimate with available credits. |
 | The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered, or run with [`estimate_only` on](#image-credit-estimates) to check the actual batch. |
 | I got an image estimate but no image | With `estimate_only` on, the node only returns the estimate. Turn it off for a paid run and connect **Save Image** or **Preview Image**. |
-| **Estimate credits** is disabled | For [test clips](#video-test-renders), connected settings or other formats, turn on `estimate_only` and run. The button works for a full MP4 connected directly from **Load Video** once it finishes loading. |
+| **Estimate credits** is disabled | For [test clips](#video-test-renders), connected settings, files in subfolders or other formats, turn on `estimate_only` and run. The button works for a full MP4 in the top level of the input folder connected directly from **Load Video**. |
 | I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |
 | Retrieve Image can't find a result | Use the Topaz image process ID and the original account. Check whether the job failed, was canceled or expired. For a batch, try the other IDs separately. |
 | Retrieve Video can't find my request | Check that it's a Topaz video request ID and that the configured key belongs to the original account. Check Topaz for unfinished uploads, failed jobs or expired files. |

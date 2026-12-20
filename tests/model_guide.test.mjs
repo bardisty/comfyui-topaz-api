@@ -238,9 +238,12 @@ function personalNode() {
   let saved;
   const api = window.comfyAPI.api = { api: {
     async getUserData() { return saved ? Response.json(saved) : new Response(null, { status: 404 }); },
-    async storeUserData(path, data) {
-      assert.equal(path, "topaz-api/video-presets.json");
-      saved = structuredClone(data);
+    async fetchApi(path, { body }) {
+      assert.equal(path, "/topaz-api/presets/video");
+      const { expected, presets } = JSON.parse(body);
+      assert.deepEqual(expected, saved?.presets ?? []);
+      saved = { version: 1, kind: "video", presets };
+      return new Response(null, { status: 204 });
     },
   } };
   const model = { key: "Proteus", inputs: { required: {
@@ -361,8 +364,8 @@ test("prompt inclusion is an explicit choice for each save, import or export", a
 
 test("a failed write leaves the preset editable without leaking the host error", async () => {
   const { api, saved } = personalNode();
-  const store = api.storeUserData;
-  api.storeUserData = async () => { throw new Error("PRIVATE"); };
+  const store = api.fetchApi;
+  api.fetchApi = async () => { throw new Error("PRIVATE"); };
   await find(".mine").onclick();
   await find(".save").onclick();
   const editor = dialog.children.at(-1);
@@ -371,7 +374,7 @@ test("a failed write leaves the preset editable without leaking the host error",
   assert.match(editor.querySelector('[role="alert"]').textContent, /Could not save/);
   assert.doesNotMatch(editor.querySelector('[role="alert"]').textContent, /PRIVATE/);
   assert.equal(saved(), undefined);
-  api.storeUserData = store;
+  api.fetchApi = store;
   await saveEdit("Retry");
   assert.equal(saved()[0].name, "Retry");
   dialog.close();

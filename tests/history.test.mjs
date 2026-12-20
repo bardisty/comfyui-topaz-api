@@ -199,6 +199,21 @@ test("credit usage reads the full local list independently of history filters an
   assert.deepEqual(calls, [["/topaz-api/history", { action: "list" }]]);
 });
 
+test("history success notices stay local while a load failure is visible in both views", async () => {
+  api.fetchApi = async () => response([video]);
+  await open();
+  await actions(0)["Refresh status"].onclick();
+  assert.equal(find(".notice").textContent, "Status updated.");
+  find(".switch").onclick();
+  assert.match(find(".usage-hint").textContent, /final charges/);
+  find(".switch").onclick();
+  api.fetchApi = async () => ({ ok: false, json: async () => ({ error: "storage" }) });
+  await find(".reload").onclick();
+  find(".switch").onclick();
+  assert.match(find(".usage-message").textContent, /user directory/);
+  assert.equal(find(".empty-heading").textContent, "Job history unavailable");
+});
+
 test("direct usage command handles invalid dates, cleared history and key changes without stale exports", async () => {
   api.fetchApi = async () => response([{ ...image, created: Date.now() }]);
   await extension.commands.find(command => command.id === "TopazAPI.CreditUsage").function();

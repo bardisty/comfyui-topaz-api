@@ -7,6 +7,19 @@ const { app } = window.comfyAPI.app;
 
 const boxes = new WeakMap();
 
+function executionNode(graph, id) {
+  // ComfyUI prefixes an inner ID with each enclosing subgraph instance.
+  // A local ID can occur in several graphs, so never search by the leaf alone.
+  if (typeof id !== "string" || !id.includes(":")) return graph?.getNodeById(id);
+  const path = id.split(":");
+  const leaf = path.pop();
+  for (const parent of path) {
+    graph = graph?.getNodeById(parent)?.subgraph;
+    if (!graph) return;
+  }
+  return graph.getNodeById(leaf);
+}
+
 function showReport(node, message, requestId) {
   let report = boxes.get(node);
   if (!report) {
@@ -34,7 +47,7 @@ app.registerExtension({
     window.comfyAPI.api.api.addEventListener("topaz-video-request", ({ detail }) => {
       if (!detail.reused) remember(detail);
       if (detail.workflow_id && app.graph?.id && detail.workflow_id !== app.graph.id) return;
-      const node = app.graph?.getNodeById(detail.node_id);
+      const node = executionNode(app.graph, detail.node_id);
       if (node?.comfyClass === "TopazAPIVideoUpscale") {
         const heading = detail.reused ? "Reusing an existing job. No new render submitted.\n" : "";
         showReport(node, `${heading}Topaz request ${detail.request_id}\nStop ends the local wait. Use Retrieve Video to check the job later.`, detail.request_id);

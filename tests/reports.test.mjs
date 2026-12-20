@@ -109,3 +109,31 @@ test("the running video report offers cancellation until the final report on Nod
   assert.equal(text.children.length, 1);
   assert.equal(text.children[0].textContent, "Done");
 });
+
+for (const modern of [false, true]) {
+  test("video reports follow the exact subgraph path on " + (modern ? "Nodes 2.0" : "classic nodes"), () => {
+    const graph = nodes => ({ getNodeById: id => nodes[id] });
+    const video = () => Object.assign(new Node(), { comfyClass: "TopazAPIVideoUpscale" });
+    const root = video(), left = video(), right = video(), nested = video();
+    app.extensionManager.setting.get = () => modern;
+    app.graph = { id: "active", ...graph({
+      2: root, 4: { subgraph: graph({ 2: left }) },
+      5: { subgraph: graph({ 2: right, 7: { subgraph: graph({ 2: nested }) } }) },
+    }) };
+    const send = (node_id, workflow_id = "active") => videoRequest({
+      detail: { reused: true, workflow_id, node_id, request_id: "job-" + node_id },
+    });
+    send("4:2", "other");
+    send("6:2");
+    send("4:7:2");
+    send("2:2");
+    assert.ok([root, left, right, nested].every(n => !n.widgets.length));
+    for (const [path, node] of [["4:2", left], ["5:7:2", nested], ["5:2", right], [2, root]]) {
+      assert.equal(node.widgets.length, 0);
+      send(path);
+      const [{ box, options }] = node.widgets;
+      assert.ok(options.getValue().includes("job-" + path));
+      assert.equal(box.children[0].children[0].children.at(-1).textContent, "Review cancellation…");
+    }
+  });
+}

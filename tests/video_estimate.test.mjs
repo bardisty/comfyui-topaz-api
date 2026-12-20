@@ -186,6 +186,24 @@ test("video button sends only the file selection and quote inputs on explicit cl
   assert.equal(requests.length, 1);
 });
 
+test("imported paths outside the input folder's top level require estimate_only", async () => {
+  const { node, source } = graph();
+  const box = new Box();
+  box.init(node);
+  assert.equal(box.button.disabled, false);
+  let calls = 0;
+  api.fetchApi = () => { calls++; };
+  for (const path of ["clips/shot.mp4", "clips\\shot.mp4", "C:shot.mp4", "bad\0name.mp4", ".mp4"]) {
+    source.widgets[0].value = path;
+    assert.equal(infoData(node), null);
+    assert.equal(previewData(node), null);
+    await box.request();
+    assert.ok(box.button.disabled);
+    assert.match(box.message.textContent, /estimate_only/);
+  }
+  assert.equal(calls, 0);
+});
+
 test("runtime inputs, uploads and non-MP4s need queued estimate_only", () => {
   const { node, source } = graph();
   node.isInputConnected = () => true;

@@ -322,11 +322,15 @@ def video_info(video, model, interpolation, clip=None):
         raise ValueError("Nothing to do: choose a model or turn on interpolation.")
     w, h = video.get_dimensions()
     fps = float(video.get_frame_rate())
-    frames = clip.frames(video.get_duration(), fps) if clip else video.get_frame_count()
+    if clip:
+        offset = video.get_active_trim_window()[0] if isinstance(video, InputImpl.VideoFromFile) else 0
+        clip, frames = clip.aligned(video.get_duration(), fps, offset)
+    else:
+        frames = video.get_frame_count()
     if not math.isfinite(fps) or min(w, h, fps, frames) <= 0:
         raise ValueError("Cannot read the video's dimensions, frame rate or frame count.")
     check_frames(filters[0]["model"], frames, "prompt" in filters[0])
-    return (w, h, fps, frames), filters
+    return (w, h, fps, frames), filters, clip
 
 
 def credit_range(response):
@@ -558,7 +562,7 @@ class TopazVideoUpscale(io.ComfyNode):
         if type(estimate_only) is not bool:
             raise ValueError("estimate_only must be a boolean.")
         clip = video_clips.selection(range_inputs)
-        (src_w, src_h, fps, frames), filters = video_info(video, model, interpolation, clip)
+        (src_w, src_h, fps, frames), filters, aligned = video_info(video, model, interpolation, clip)
         # Reject invalid targets before encoding. A quarter turn can change an
         # inferred side, so build_request checks the actual orientation again.
         target = (filters[0]["model"], resolution, ENCODERS[encoder][0], output_width, output_height)
@@ -573,14 +577,14 @@ class TopazVideoUpscale(io.ComfyNode):
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                          ignore_cleanup_errors=True) as workdir:
             if clip:
-                src_path = await asyncio.to_thread(video_clips.encode, video, clip, workdir, upload_crf)
+                src_path = await asyncio.to_thread(video_clips.encode, video, aligned, workdir, upload_crf)
                 converted = True
             else:
                 src_path, converted = await asyncio.to_thread(cls._upload_file, video, workdir, upload_crf)
             if audio == "Remove":
                 src_path = await video_audio.remove(src_path, workdir)
             if converted:
-                src_w, src_h, fps, frames = await asyncio.to_thread(video_clips.inspect, src_path, clip, fps)
+                src_w, src_h, fps, frames = await asyncio.to_thread(video_clips.inspect, src_path, aligned, fps)
                 check_frames(filters[0]["model"], frames, "prompt" in filters[0])
                 if _interrupted():
                     raise comfy.model_management.InterruptProcessingException("Stopped after preparing the video.")
@@ -595,7 +599,8 @@ class TopazVideoUpscale(io.ComfyNode):
             plan = metadata.video_plan(body, " + ".join(names), source_audio, *requested_timing(body))
             if clip:
                 plan["settings"]["test_clip"] = dict(start_seconds=clip.start, duration_seconds=clip.duration)
-                clip_label = f"Test clip: {clip.start:.9g} s to {clip.start + clip.duration:.9g} s of the input"
+                clip_label = (f"Test clip: {clip.start:.9g} s to {clip.start + clip.duration:.9g} s of the input\n"
+                              f"Prepared clip: {frames / fps:.6g} s at {fps:g} fps")
                 filename_prefix += "_test"
             async with _api_session(key) as s:
                 if estimate_only:

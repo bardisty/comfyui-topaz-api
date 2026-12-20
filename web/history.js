@@ -181,15 +181,16 @@ function showHistory(showUsage = false) {
   let jobs = [], limit = pageSize, busy = false;
   let retention, updateUsage;
   const selected = new Set();
+  const usageNotice = (message, loading) => {
+    find(".usage-hint").textContent = (retention && message) || "Check your Topaz account for final charges.";
+    if (!retention) {
+      find(".empty-heading").textContent = loading || !message ? "" : "Job history unavailable";
+      find(".usage-message").textContent = message;
+    }
+  };
   const say = (message, loading = false) => {
     find(".notice").textContent = message;
-    if (showUsage) {
-      find(".usage-hint").textContent = (retention && message) || "Check your Topaz account for final charges.";
-      if (!retention) {
-        find(".empty-heading").textContent = loading || !message ? "" : "Job history unavailable";
-        find(".usage-message").textContent = message;
-      }
-    }
+    if (showUsage) usageNotice(message, loading);
   };
   const reload = () => request({ action: "list" });
 
@@ -212,7 +213,7 @@ function showHistory(showUsage = false) {
       updateUsage = createUsage(find(".usage-view"), find(".export"));
       updateUsage(jobs, retention?.days);
     }
-    say(find(".notice").textContent);
+    if (showUsage) usageNotice(retention && !busy ? "" : find(".notice").textContent, busy);
   }
 
   function setHistory(data) {

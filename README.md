@@ -22,7 +22,7 @@ Upscale a photo or video to a [custom size](#custom-output-dimensions), restore 
 
 | | [Image Upscale](#topaz-api-image-upscale) | [Video Upscale](#topaz-api-video-upscale) |
 | --- | --- | --- |
-| Before you run | Local estimate and optional batch limit | [Preview video settings](#video-info) locally, [estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
+| Before you run | [Estimate a batch locally](#image-credit-estimates) without a key and set a batch limit | [Preview video settings](#video-info) locally, [estimate credits](#video-credit-estimates) with Topaz and set a per-video limit |
 | Output | RGB or [RGBA images](#keeping-transparency). Connect **Save Image** to keep them. | Saves the file as delivered and returns `VIDEO`. |
 | If you stop | Requests cancellation while waiting for a new job. Reusing a job only stops the local wait. | Stops locally. [Review cancellation](#canceling-a-video-job) to see the cost of stopping the Topaz job. |
 | If you run again | [Reuses matching images](#duplicate-job-protection) in the same batch positions. | [Reuses a matching video](#duplicate-job-protection) and saves another copy. |
@@ -41,7 +41,7 @@ Open a preview and drag the divider to compare the original with the result. The
 ## Before you install
 
 - **ComfyUI 0.47.4 or newer** includes the Python dependencies. Topaz runs the models, so you don't need a local Topaz app, model downloads or a dedicated GPU for these nodes.
-- **You'll need a Topaz account, an [API key](#your-api-key) and credits.** Existing cloud credits work without a separate API subscription. Unlimited rendering in a Topaz app doesn't cover API jobs. [Topaz billing FAQ](https://developer.topazlabs.com/getting-started/faqs)
+- **Rendering requires a Topaz account, an [API key](#your-api-key) and credits.** You can try the [image estimate workflow](example_workflows/image-estimate.json) without a key. Existing cloud credits work without a separate API subscription. Unlimited rendering in a Topaz app doesn't cover API jobs. [Topaz billing FAQ](https://developer.topazlabs.com/getting-started/faqs)
 - **Processing uploads your media**, settings and any prompt. Video estimates send metadata, settings and any prompt without uploading the video. Topaz says it deletes source and output files seven days after processing. [File retention](https://developer.topazlabs.com/getting-started/faqs) · [How the pack handles your data](SECURITY.md#api-keys)
 
 This is a community project. Topaz Labs doesn't make or support it.
@@ -92,13 +92,17 @@ To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disa
 
 ## Topaz API: Image Upscale
 
+> [!IMPORTANT]
+> **Check that `estimate_only` is on before running an example.** If the control is missing, update the pack first. With it off, even a preview can spend credits.
+
 [Load the Standard 2 workflow](example_workflows/image-standard.json) or follow the steps below. Click [**Help me choose a model**](#models) on the node to compare estimates for your image without sending anything to Topaz.
 
-![Load Image connected to Image Upscale and Save Image. Standard 2 at 2× estimates one credit for a 968 × 544 output.](docs/images/image-workflow.png)
+![Load Image connected to Image Upscale and Save Image. Estimate only is on. Standard 2 at 2× estimates one credit for a 968 × 544 output.](docs/images/image-workflow.png)
 
 1. Choose one still image in **Load Image**. Connect it to **Topaz API: Image Upscale (own key)** under **Topaz API → Image**. You can also connect **VAE Decode**.
 2. Start with **Standard 2**, `scale` **2** and `max_credits` **1**. Check the output size and estimated credits on the node. If it says **Over limit**, reduce the scale or choose a smaller image.
-3. Connect `image` to **Save Image** or **Preview Image** and run the workflow. **Even a preview spends credits** for each new job. The Topaz node returns images in input order without saving a separate file.
+3. Connect `image` to **Save Image** or **Preview Image**. Turn **`estimate_only` on** and run the workflow to check the full batch cost on the node. No image is saved during this step.
+4. For a paid upscale, turn **`estimate_only` off** and run again. The Topaz node returns images in input order. **Save Image** keeps a copy.
 
 Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension. For a specific size in pixels, set [custom output dimensions](#custom-output-dimensions).
 
@@ -112,6 +116,16 @@ Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the ori
 This screenshot uses sample job data. The report shows the delivered size, credits reported by Topaz when available, the original estimate and a process ID for each image. Save the IDs if you need to [recover a job](#recovering-image-jobs). Reused jobs include their original credit amounts.
 
 </details>
+
+### Image credit estimates
+
+The live panel uses the sizes it can read from the graph. When it shows a price per image or a setting comes from another node, turn on **`estimate_only`** and run. Image Upscale uses the actual input dimensions, batch size and connected settings. It calculates the full cost locally before [job reuse](#duplicate-job-protection), without reading your key, contacting Topaz or recording a job.
+
+**Try the [batch estimate workflow](example_workflows/image-estimate.json).** Three blank 1024 × 1024 images with Wonder 4 at 4× cost an estimated **9 credits**. The report warns that a paid run would exceed `max_credits` **5**. Change `scale` to **2** and run again to see **3 credits** in Preview Any.
+
+The node returns `report` and [`metadata`](#job-metadata) and skips branches that need its `image` output. Keep a connection to an output node such as **Save Image** or **Preview Any** so ComfyUI runs the estimate. Upstream and independent nodes can still run and spend credits.
+
+New nodes and older workflows default to `estimate_only` **off**. A paid run checks the actual batch against `max_credits` again, even if inputs changed after the estimate.
 
 ### Keeping transparency
 
@@ -185,11 +199,12 @@ Both nodes show the report on the canvas and return it as text. A completed vide
 
 Both upscale nodes and both retrieval nodes return `metadata` as JSON alongside the media and the readable `report`. Connect it to **Topaz API: Extract Metadata** to use one value in your workflow. Extraction runs locally without an API key. Running an upstream upscale can still spend credits.
 
-**Try the [credit estimate workflow](example_workflows/video-metadata.json).** Select a video, check that `estimate_only` is on, then run the workflow. **Extract Metadata** reads **Estimated credits (max)** and sends the `integer` output to **Preview Any**. Clicking **Estimate credits** alone only updates the panel.
+**Try the [image](example_workflows/image-estimate.json) or [video](example_workflows/video-metadata.json) estimate workflow.** Check that `estimate_only` is on, then run the workflow. **Extract Metadata** reads **Estimated credits (max)** and sends the `integer` output to **Preview Any**. Clicking **Estimate credits** on the video node alone only updates the panel.
 
 | To get | Choose | Connect |
 | --- | --- | --- |
 | A request or process ID | **Job ID** | `text`. For a batch, `index` 0 selects the first image. **All job IDs** returns one per line. |
+| Image batch pricing | **Input batch size** or **Estimated credits per image** | `integer`. **Estimated credits (max)** gives the full batch estimate. |
 | The size Topaz delivered | **Output width** or **Output height** | `integer`. Use **Requested width** or **Requested height** for estimates. |
 | The saved video name | **Output filename** | `text`. The directory is omitted. |
 | Video timing | **Output fps** or **Output duration (seconds)** | `number`. **Elapsed seconds** measures this node run, including local work and transfers. |
@@ -202,7 +217,7 @@ The `text` output works for every available field. `integer` accepts integers an
 
 Version 1 includes `schema_version`, `media_type`, `operation` (upscale, retrieve or estimate), `model`, `settings`, `input`, `requested`, `output`, `credits`, `items` and `elapsed_seconds`. Image settings use the values sent in the form. For video, `input` describes the prepared upload. The `credits` object separates `estimated_min`, `estimated_max` and `reported`. Unknown values are null. Retrieval can fill in the model and requested size from local history.
 
-Each item has an `id`, `model` and `reused` flag. Image items also include `estimated_credits` and `reported_credits`, in batch order. An estimate has no items or delivered output. Check job IDs and filenames before sharing metadata.
+Each item has an `id`, `model` and `reused` flag. Image items also include `estimated_credits` and `reported_credits`, in batch order. An estimate has no items or delivered output. Image Upscale includes `input.batch_size` and `credits.estimated_per_image` in both modes. Check job IDs and filenames before sharing metadata.
 
 </details>
 
@@ -225,10 +240,11 @@ On **Image Upscale** and **Video Upscale**, setting either `output_width` or `ou
 
 Find the [example workflows](example_workflows/) in ComfyUI's [Workflow Templates](https://docs.comfy.org/interface/features/template) or open a link below and choose **Download raw file** on GitHub. Drag the JSON file onto the canvas and select your own input.
 
-**Opening a workflow is free.** The four Image Upscale examples submit paid jobs with limits for one 1024 × 1024 image. The Video Upscale examples start with `estimate_only` **on** and `max_credits` **5**. Check both settings after loading, especially if you have an older version of the pack. The two retrieval examples only use existing jobs.
+**Opening a workflow is free.** All Image Upscale and Video Upscale examples start with `estimate_only` **on**. Check that setting and `max_credits` after loading. If the switch is missing, update the pack before running. Image estimates run locally. Video estimates require your Topaz key. The two retrieval examples only use existing jobs.
 
 | Image workflow | Use it for | Starting settings |
 | --- | --- | --- |
+| [Batch estimate](example_workflows/image-estimate.json) | Check a batch total without a file or API key | Three blank images, Wonder 4, 4×, `max_credits` **5**. Try 2× to get under the limit. |
 | [Standard 2](example_workflows/image-standard.json) | Enlarge a photo or graphic while keeping the original detail | 2×, `max_credits` **1**. Adjust sharpening, denoising or compression repair as needed. |
 | [Transparent PNG](example_workflows/image-transparent.json) | Keep the transparent background of a logo or cutout | Standard 2, 2×, `max_credits` **1**. Both image and mask are connected. |
 | [Wonder 4](example_workflows/image-wonder.json) | Restore a damaged photo or recover faces automatically | 2×, `max_credits` **1**. Inspect faces closely after restoration. |
@@ -398,7 +414,7 @@ During upload, the progress bar tracks bytes sent. If a connection drops or stor
 
 ## Duplicate job protection
 
-**Leave `render_version` at 0 for normal use.** When Image Upscale or Video Upscale runs, it checks for a matching job under your ComfyUI profile and Topaz key. If it finds one, it waits for that job or downloads the result without uploading again. The report says **Reused** and shows the original job's credits or estimate. You can also check **Item reused** in [Extract Metadata](#job-metadata).
+**Leave `render_version` at 0 for normal use.** With `estimate_only` off, both upscale nodes check for a matching job under your ComfyUI profile and Topaz key. If a node finds one, it waits for that job or downloads the result without uploading again. The report says **Reused** and shows the original job's credits or estimate. You can also check **Item reused** in [Extract Metadata](#job-metadata).
 
 **Want another paid render with the same settings?** Open the node's advanced inputs and change `render_version` to a number you haven't used for that job, such as **1**. Keep it at **1** to retry that version. Switching back to **0** looks for the original job. This applies to the entire image batch and leaves model seeds unchanged.
 
@@ -489,7 +505,8 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | My key is missing or rejected | [Check the key source](#check-your-key-and-balance). Save just the key on one line in a UTF-8 file. Check for an extra `.txt` extension. If `TOPAZ_API_KEY` is set, changing the file has no effect. Restart ComfyUI after editing the environment variable. |
 | The check timed out or Topaz is unavailable | The check couldn't verify the key. Check the host's connection and try **Refresh** later. |
 | I see an estimate but the job fails | The image estimate runs locally. Use [Check API key & balance](#check-your-key-and-balance) to verify the key and compare the estimate with available credits. |
-| The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered. A linked model or scale may only be known at execution. |
+| The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered, or run with [`estimate_only` on](#image-credit-estimates) to check the actual batch. |
+| I got an image estimate but no image | With `estimate_only` on, the node only returns the estimate. Turn it off for a paid run and connect **Save Image** or **Preview Image**. |
 | **Estimate credits** is disabled | Connect an MP4 directly from **Load Video** and let the file finish loading. For other inputs or connected settings, turn on `estimate_only` and run. |
 | I got a video estimate but no file | Check `estimate_only`. Turn it off only when you're ready to spend credits. A blocked or over-budget job won't save a file. |
 | Retrieve Image can't find a result | Use the Topaz image process ID and the original account. Check whether the job failed, was canceled or expired. For a batch, try the other IDs separately. |

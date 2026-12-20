@@ -28,7 +28,9 @@ MAX_SIDE = 32_000
 MAX_PIXELS = min(256_000_000, 2 * (Image.MAX_IMAGE_PIXELS or 256_000_000))
 
 
-def plan_batch(shape, model, scale, max_credits, output_width=0, output_height=0):
+def plan_batch(shape, model, scale, max_credits, output_width=0, output_height=0, *, estimate_only=False):
+    if type(estimate_only) is not bool:
+        raise ValueError("estimate_only must be a boolean.")
     if len(shape) != 4 or shape[3] not in (3, 4) or min(shape) < 1:
         raise ValueError("Topaz requires a nonempty RGB or RGBA image batch (B, H, W, 3 or 4).")
     if model not in MP_PER_CREDIT or type(scale) is not int or not 1 <= scale <= 6:
@@ -45,10 +47,25 @@ def plan_batch(shape, model, scale, max_credits, output_width=0, output_height=0
                          f"{limit:,} total pixels. Choose a smaller output size.")
     unit = MP_PER_CREDIT[model] * 1_000_000
     cost = batch * ((pixels + unit - 1) // unit)
-    if max_credits and cost > max_credits:
+    if not estimate_only and max_credits and cost > max_credits:
         raise ValueError(f"Estimated {cost} Topaz credits for {batch} image(s) exceeds max_credits "
                          f"({max_credits}). No images uploaded.")
     return width, height, cost
+
+
+def _estimate_report(name, source, requested, each, max_credits):
+    batch = source["batch_size"]
+    total = batch * each
+    lines = [
+        f"Local estimate for {name}",
+        f"{source['width']}×{source['height']} → {requested['width']}×{requested['height']}",
+        f"{batch} {'image' if batch == 1 else 'images'} × {each} {'credit' if each == 1 else 'credits'} each",
+        f"Estimated total: {total} Topaz {'credit' if total == 1 else 'credits'} before job reuse.",
+    ]
+    if max_credits and total > max_credits:
+        lines.append(f"WARNING Over max_credits ({max_credits}). A paid run would stop before upload.")
+    lines.append("No images uploaded or credits spent by this node.")
+    return "\n".join(lines)
 
 
 def _png(frame, alpha=None):
@@ -264,7 +281,8 @@ class TopazImageUpscale(io.ComfyNode):
             search_aliases=["topaz", "gigapixel", "upscale", "standard", "wonder", "bloom", "super resolution",
                             "restore photo", "transparent PNG", "alpha", "high fidelity", "art & cgi", "text & shapes",
                             "recover", "detail faces", "redefine"],
-            description="Upscale an image or batch with your own Topaz key. Matching jobs are reused. "
+            description="Upscale an image or batch with your own Topaz key. Turn on estimate_only to check "
+                        "the full batch locally without a key or upload. Matching jobs are reused. "
                         "Choose a new render_version for another paid render. "
                         "For transparency, connect both IMAGE and MASK from Load Image. Save Image keeps the alpha.",
             inputs=[
@@ -289,30 +307,48 @@ class TopazImageUpscale(io.ComfyNode):
                               tooltip="Connect MASK from Load Image to keep transparency. White is transparent. "
                                       "Use one mask or one per image. Leave disconnected for RGBA input."),
                 duplicates.version_input(),
+                io.Boolean.Input("estimate_only", default=False, optional=True,
+                                 label_on="yes (estimate)", label_off="no (paid)",
+                                 tooltip="On: calculate the full batch cost locally before job reuse. No key, upload "
+                                         "or Topaz request. Returns report and metadata and skips the image output. "
+                                         "Other nodes can still run and spend credits."),
             ],
             outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report"), metadata.socket()],
         )
 
     @classmethod
     async def execute(cls, image, model, scale, max_credits=0, output_width=0, output_height=0,
-                      crop_to_fill=False, mask=None, render_version=0) -> io.NodeOutput:
-        import torch
-
+                      crop_to_fill=False, mask=None, render_version=0, estimate_only=False) -> io.NodeOutput:
         started = time.monotonic()
         duplicates.check_version(render_version)
         name = model["model"]
-        width, height, estimate = plan_batch(image.shape, name, scale, max_credits, output_width, output_height)
+        width, height, estimate = plan_batch(image.shape, name, scale, max_credits, output_width, output_height,
+                                             estimate_only=estimate_only)
         if type(crop_to_fill) is not bool:
             raise ValueError("crop_to_fill must be a boolean.")
-        batch, h, w, _ = image.shape
-        alpha = source_alpha(mask, batch, image)
+        batch, h, w, channels = image.shape
+        each = estimate // batch
         # Leave the recovery fingerprint unchanged when no crop is needed.
         crop = crop_to_fill and output_width > 0 and output_height > 0 and width * h != height * w
         endpoint, fields = request_fields(model, width, height, crop_to_fill=crop)
+        settings = {k: v for k, v in fields.items() if k not in ("model", "prompt", "output_width", "output_height")}
+        source = dict(width=w, height=h, channels=channels, batch_size=batch)
+        requested = dict(width=width, height=height)
+        if estimate_only:
+            from comfy_execution.graph import ExecutionBlocker
+
+            report = _estimate_report(name, source, requested, each, max_credits)
+            data = metadata.document("image", "estimate", started, items=[], output=None, model=name,
+                                     source=source, requested=requested, settings=settings,
+                                     estimate=(estimate, estimate), per_image=each)
+            return io.NodeOutput(ExecutionBlocker(None), report, data, ui={"text": (report,)})
+
+        import torch
+
+        alpha = source_alpha(mask, batch, image)
         key = api_key()
         progress = comfy.utils.ProgressBar(batch * 100)
         ids, costs, warnings, items = [], [], [], []
-        each = estimate // batch
         used = reused = 0
         output = None
         async with _sessions(key) as (api, storage):
@@ -382,10 +418,8 @@ class TopazImageUpscale(io.ComfyNode):
         if alpha is not None:
             lines.append("RGBA. Reconnect the original mask in Retrieve Image to restore transparency.")
         report = "\n".join([*lines, *warnings, *ids])
-        settings = {k: v for k, v in fields.items() if k not in ("model", "prompt", "output_width", "output_height")}
         data = metadata.images(started, items, output, model=name, settings=settings,
-                               source=dict(width=w, height=h, channels=image.shape[3]),
-                               requested=dict(width=width, height=height))
+                               source=source, requested=requested)
         return io.NodeOutput(torch.from_numpy(output), report, data, ui={"text": (report,)})
 
 

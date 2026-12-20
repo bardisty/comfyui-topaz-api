@@ -12,9 +12,11 @@ def socket():
 
 
 def document(media_type, operation, started, *, items, output, model=None, settings=None, source=None, requested=None,
-             estimate=None, reported=None, initial=None):
+             estimate=None, reported=None, initial=None, per_image=None):
     low, high = estimate or (None, None)
     credits = dict(estimated_min=low, estimated_max=high, reported=reported)
+    if per_image is not None:
+        credits["estimated_per_image"] = per_image
     if initial:
         credits.update(initial_min=initial[0], initial_max=initial[1])
     return json.dumps(dict(
@@ -39,7 +41,8 @@ def images(started, items, output, *, model=None, settings=None, source=None, re
     return document("image", "retrieve" if source is None else "upscale", started,
                     items=items, model=model, settings=settings, source=source, requested=requested,
                     output=dict(width=output.shape[2], height=output.shape[1], channels=output.shape[3]),
-                    estimate=(estimate, estimate), reported=total("reported_credits"))
+                    estimate=(estimate, estimate), reported=total("reported_credits"),
+                    per_image=items[0]["estimated_credits"] if source is not None else None)
 
 
 def video_plan(body, model, audio, duration, frames):
@@ -63,6 +66,7 @@ FIELDS = {
     "Operation": "operation",
     "Input width": "input.width",
     "Input height": "input.height",
+    "Input batch size": "input.batch_size",
     "Requested width": "requested.width",
     "Requested height": "requested.height",
     "Output width": "output.width",
@@ -70,6 +74,7 @@ FIELDS = {
     "Output filename": "output.filename",
     "Estimated credits (min)": "credits.estimated_min",
     "Estimated credits (max)": "credits.estimated_max",
+    "Estimated credits per image": "credits.estimated_per_image",
     "Reported credits": "credits.reported",
     "Elapsed seconds": "elapsed_seconds",
     "Output fps": "output.fps",

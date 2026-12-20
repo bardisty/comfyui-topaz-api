@@ -30,7 +30,7 @@
       "id": 2,
       "type": "TopazAPIImageUpscale",
       "pos": [440, 170],
-      "size": [430, 355],
+      "size": [430, 387],
       "flags": {},
       "order": 1,
       "mode": 0,
@@ -47,7 +47,7 @@
         "Node name for S&R": "TopazAPIImageUpscale",
         "cnr_id": "topaz-api"
       },
-      "widgets_values": ["Standard 2", 0.5, 0.5, 0.5, 2, 1, 0, 0, false],
+      "widgets_values": ["Standard 2", 0.5, 0.5, 0.5, 2, 1, 0, 0, false, 0, true],
       "widgets_values_named": {
         "model": "Standard 2",
         "model.sharpen": 0.5,
@@ -57,7 +57,9 @@
         "max_credits": 1,
         "output_width": 0,
         "output_height": 0,
-        "crop_to_fill": false
+        "crop_to_fill": false,
+        "render_version": 0,
+        "estimate_only": true
       }
     },
     {
@@ -92,7 +94,7 @@
       "outputs": [],
       "title": "Keep PNG transparency",
       "properties": {},
-      "widgets_values": ["Choose a transparent PNG. Keep both IMAGE and MASK connected so Save Image writes a transparent result.\n\nCheck the estimate before running. Each new job costs Topaz credits. To recover a job later, connect the same MASK to Retrieve Image."],
+      "widgets_values": ["Choose a transparent PNG. Keep IMAGE and MASK connected. Check that estimate_only is on before running. Update the pack first if it's missing.\n\nTurn it off for a paid upscale. Keep the original mask for recovery."],
       "color": "#432",
       "bgcolor": "#653"
     }

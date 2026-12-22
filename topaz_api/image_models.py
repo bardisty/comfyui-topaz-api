@@ -167,6 +167,20 @@ def model_options():
             for name, spec in MODELS.items()]
 
 
+def history_settings(model, scale, output_width, output_height, *, crop_to_fill=False):
+    """The choices as named on the node. Note that a prompt was used, without its text."""
+    values = {s.name: model.get(s.name, s.default) for s in MODELS[model["model"]].settings}
+    prompted = bool(values.pop("prompt", "").strip())
+    values = {k: round(v, 4) if type(v) is float else v for k, v in values.items()}
+    size = {k: v for k, v in (("output_width", output_width), ("output_height", output_height)) if v}
+    values.update(size or {"scale": scale})
+    if crop_to_fill:
+        values["crop_to_fill"] = True
+    if prompted:
+        values["prompted"] = True
+    return values
+
+
 def request_fields(model, width, height, *, crop_to_fill=False):
     spec = MODELS.get(model.get("model"))
     if spec is None:

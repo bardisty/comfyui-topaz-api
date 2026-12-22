@@ -45,7 +45,7 @@ The guide accepts one preset per JSON file, up to 64 KB. It checks the media typ
 
 ## Job history
 
-The host stores job metadata in `<ComfyUI user dir>/__topaz_api/history.sqlite3`. A fingerprint of the ComfyUI profile and configured Topaz key separates histories. Records contain job IDs, media type, model names, timestamps, last known status, output dimensions, estimates, reported image credits and, when available, the last saved video filename and download expiry. The pack omits API keys, prompts, media, local directory paths, raw API responses and signed URLs. Use a filename prefix that is safe to share with other users of your profile.
+The host stores job metadata in `<ComfyUI user dir>/__topaz_api/history.sqlite3`. A fingerprint of the ComfyUI profile and configured Topaz key separates histories. Records contain job IDs, media type, model names, timestamps, last known status, output dimensions, the model settings chosen on the node, estimates, reported image credits and, when available, the last saved video filename and download expiry. Settings cover controls such as sliders, seeds, scale, encoder and test range, and whether a prompt was used. The pack omits API keys, prompt text, media, local directory paths, raw API responses and signed URLs. Use a filename prefix that is safe to share with other users of your profile.
 
 New entries include a local HMAC-SHA256 fingerprint of the request and media, keyed with the configured Topaz key. The fingerprint accounts for prompts without saving the text. It stays out of history responses, workflow files, reports and output metadata. Entries created before duplicate protection have no fingerprint.
 
@@ -57,6 +57,6 @@ Anyone who can use the same ComfyUI profile and key can view and remove its entr
 
 Opening the panel, filtering and removing entries are local operations. Refreshing status sends one stored job ID to Topaz. Download PNG requests a download link on the host, fetches the PNG without the API key and returns the file to the browser. Opening a retrieval workflow copies the selected image or video IDs into it. Remove the IDs before sharing that workflow.
 
-Credit usage uses the same history and access settings. The host remembers confirmed completion even after a download expires. The browser calculates totals locally. CSV exports include submission dates, media types, model names, job counts and credit totals, omitting job IDs and filenames. Clearing history leaves previously downloaded CSV files intact.
+Credit usage uses the same history and access settings. The host remembers confirmed completion even after a download expires. The browser calculates totals locally. CSV exports include submission dates, media types, model names, job counts and credit totals, omitting job IDs, settings and filenames. Clearing history leaves previously downloaded CSV files intact.
 
 History keeps up to 500 entries per profile and key. The host prunes entries older than 30 days on the next database access. Clear history removes records for the current profile and key. It leaves files, logs, browser recents and in-memory recovery data intact. Set `TOPAZ_API_DISABLE_HISTORY=1` and restart ComfyUI to disable recording and panel access. Disabling history preserves existing data on disk.

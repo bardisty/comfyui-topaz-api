@@ -486,9 +486,46 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, started, pla
                          ui={**ui.PreviewVideo([result]).as_dict(), "text": (report,)})
 
 
-async def _save_quote(key, rid, model, size, quote, token):
+_HISTORY_FIELDS = {"sharpness_int": ("sharpness",), "sharpness": ("sharpness",), "astra2": ("creativity", "sharp"),
+                   "astra1": ("creativity",), "precision": ("parameters",)}
+
+
+def history_settings(model, resolution, interpolation, encoder, compression, audio, output_width=0, output_height=0,
+                     clip=None, crf=None):
+    """The choices as named on the node. Note that a prompt was used, without its text."""
+    name = model["model"]
+    kind = MODEL_KIND.get(name)
+    values = {field: model[field] for field in _HISTORY_FIELDS.get(kind, ())}
+    if kind == "precision" and model["parameters"] != "Auto":
+        # Auto ignores the sliders. Otherwise a slider at 0 does nothing.
+        values.update({ui: model[ui] for _, ui, *_ in PRECISION_FIELDS if model[ui]})
+    size = {k: v for k, v in (("output_width", output_width), ("output_height", output_height)) if v}
+    if name != NO_UPSCALE:
+        values.update(size or {"resolution": resolution})
+    if interpolation["interpolation"] != "off":
+        values.update(interpolation=interpolation["interpolation"], fps=interpolation["fps"])
+        if interpolation["slowmo"] != 1:
+            values["slowmo"] = interpolation["slowmo"]
+        if interpolation["remove_duplicates"]:
+            values["duplicate_threshold"] = interpolation["duplicate_threshold"]
+    values["encoder"] = encoder
+    if ENCODERS[encoder][0] != "ProRes":
+        # Precision models also have a compression slider.
+        values["file_compression"] = compression
+    values["audio"] = audio
+    if clip:
+        values.update(clip_start_seconds=clip.start, clip_duration_seconds=clip.duration)
+    if crf is not None:
+        values["upload_crf"] = crf
+    if kind == "astra2" and (model.get("prompt") or "").strip():
+        values["prompted"] = True
+    return {k: round(v, 4) if type(v) is float else v for k, v in values.items()}
+
+
+async def _save_quote(key, rid, model, size, quote, token, settings):
     """Persist the recovery ID before sending the billable request."""
-    save = asyncio.create_task(history.record(key, "video", rid, model, size, quote, fingerprint=token))
+    save = asyncio.create_task(history.record(key, "video", rid, model, size, quote, fingerprint=token,
+                                              settings=settings))
     try:
         entry = await asyncio.shield(save)
     except asyncio.CancelledError:
@@ -674,7 +711,9 @@ class TopazVideoUpscale(io.ComfyNode):
                             raise RuntimeError("Topaz returned an invalid request ID. No job was accepted.") from None
                         logging.info("Topaz request %s: %dx%d@%g -> %dx%d@%g, %d frames, estimate %s",
                                      rid, src_w, src_h, fps, out_w, out_h, out_fps, frames, credit_text(quote))
-                        entry = await _save_quote(key, rid, plan["model"], (out_w, out_h), quote, token)
+                        chosen = history_settings(model, resolution, interpolation, encoder, compression, audio,
+                                                  output_width, output_height, clip, upload_crf if converted else None)
+                        entry = await _save_quote(key, rid, plan["model"], (out_w, out_h), quote, token, chosen)
                         job.remember(rid, quote)
                         await cls._submit(s, rid, src_path, original, entry, job=job, size=(out_w, out_h))
                     try:

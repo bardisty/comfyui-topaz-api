@@ -1,4 +1,4 @@
-import { addPanelWidget, panelBody, renderLines } from "./node_panel.js";
+import { addPanelWidget, panelBody, renderLines, setControl, undoStep } from "./node_panel.js";
 import { linked, loadedFile, VideoInfo } from "./video_info.js";
 
 const { app } = window.comfyAPI.app;
@@ -10,7 +10,7 @@ const testClip = node => node.widgets?.find(w => w.name === "render_range")?.val
 export function previewData(node, file = loadedFile(node)) {
   if (!file?.toLowerCase().endsWith(".mp4")) return null;
   const data = { file, model: {}, interpolation: {} };
-  const fields = ["resolution", "output_width", "output_height", "encoder", "compression", "max_credits", "audio"];
+  const fields = ["resolution", "output_width", "output_height", "encoder", "compression", "audio"];
   const relevant = name => fields.includes(name) || /^(model|interpolation)(\.|$)/.test(name);
   if (node.inputs.some((input, j) => (relevant(input.name) || input.name?.startsWith("render_range")) && linked(node, j))) {
     return null;
@@ -23,6 +23,13 @@ export function previewData(node, file = loadedFile(node)) {
     else data[group][key ?? group] = value;
   }
   return data.model.model && data.interpolation.interpolation ? data : null;
+}
+
+// The limit doesn't change Topaz's price, so compare it here and keep the quote.
+function creditLimit(node) {
+  const i = node.inputs.findIndex(input => input.name === "max_credits");
+  if (i >= 0 && linked(node, i)) return;
+  return node.widgets?.find(w => w.name === "max_credits")?.value;
 }
 
 class VideoEstimate extends HTMLElement {
@@ -58,7 +65,16 @@ class VideoEstimate extends HTMLElement {
     this.message = document.createElement("div");
     this.message.className = "quote-text";
     this.message.setAttribute("aria-live", "polite");
-    this.panel.append(this.info.element, actions, this.info.warning, this.message);
+    this.cap = document.createElement("button");
+    this.cap.type = "button";
+    this.cap.hidden = true;
+    this.cap.title = "Stop a paid run before upload if its quote is higher than this one.";
+    this.cap.onclick = () => {
+      const [, high] = this.quote.cost;
+      undoStep(this.node, () => setControl(this.node, "max_credits", high));
+      this.refresh();
+    };
+    this.panel.append(this.info.element, actions, this.info.warning, this.message, this.cap);
     this.refresh();
   }
 
@@ -68,11 +84,15 @@ class VideoEstimate extends HTMLElement {
     const data = previewData(this.node, file);
     const body = data && JSON.stringify(data);
     const clip = testClip(this.node);
-    if (body === this.body && file === this.file && clip === this.clip) return;
+    if (body === this.body && file === this.file && clip === this.clip) {
+      if (this.quote && creditLimit(this.node) !== this.quote.limit) this.showQuote();
+      return;
+    }
     this.clip = clip;
     this.body = body;
     this.file = file;
-    this.pending = null;
+    this.pending = this.quote = null;
+    this.cap.hidden = true;
     this.button.disabled = !body;
     this.button.setAttribute("aria-disabled", String(!body));
     this.message.className = "quote-text";
@@ -100,7 +120,9 @@ class VideoEstimate extends HTMLElement {
     this.message.style.minHeight = this.message.offsetHeight + "px";
     this.message.className = "quote-text";
     this.message.textContent = "Checking with Topaz…";
-    let text, failed;
+    this.quote = null;
+    this.cap.hidden = true;
+    let text, failed, cost;
     try {
       const response = await window.comfyAPI.api.api.fetchApi("/topaz-api/video/estimate", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: this.body,
@@ -109,6 +131,7 @@ class VideoEstimate extends HTMLElement {
       failed = !response.ok || typeof result.report !== "string" || !result.report;
       text = failed ? result.error : result.report;
       if (!text || typeof text !== "string") text = "Estimate unavailable.";
+      cost = result.cost;
     } catch {
       text = "Could not reach the estimate service. Check ComfyUI and try again.";
       failed = true;
@@ -119,7 +142,19 @@ class VideoEstimate extends HTMLElement {
     this.button.setAttribute("aria-disabled", "false");
     this.message.style.minHeight = "";
     this.message.className = failed ? "quote-text warning" : "quote-text";
-    renderLines(this.message, text);
+    if (failed) return renderLines(this.message, text);
+    this.quote = { report: text, cost: Array.isArray(cost) && cost.length === 2 && cost.every(Number.isSafeInteger) ? cost : null };
+    this.showQuote();
+  }
+
+  showQuote() {
+    const { report, cost } = this.quote;
+    const limit = this.quote.limit = creditLimit(this.node);
+    const lines = report.split("\n");
+    if (cost && limit > 0 && cost[1] > limit) lines.splice(1, 0, `WARNING Over max_credits (${limit}).`);
+    renderLines(this.message, lines.join("\n"));
+    this.cap.hidden = !cost?.[1] || limit === undefined || limit === cost[1];
+    if (!this.cap.hidden) this.cap.textContent = "Set max_credits to " + cost[1];
   }
 }
 
@@ -132,7 +167,7 @@ app.registerExtension({
     const box = document.createElement(tag);
     box.init(node);
     addPanelWidget(node, "video_estimate", "topaz_video_estimate", box, box.panel, {
-      min: 268, max: 420, margin: 6, minWidth: 330,
+      min: 268, max: 472, margin: 6, minWidth: 330,
     });
   },
 });

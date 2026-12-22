@@ -240,7 +240,7 @@ Use the `audio` menu on **Video Upscale**. A clip without an audio track stays s
 
 | Action | What happens |
 | --- | --- |
-| **Estimate credits** | Requests a **Full video** quote for an MP4 connected directly from **Load Video**. Uses the original file size before rotation or audio removal. No workflow runs. Changing the file or settings clears the quote. |
+| **Estimate credits** | Requests a **Full video** quote for an MP4 connected directly from **Load Video**. Uses the original file size before rotation or audio removal. No workflow runs. Changing the file or settings clears the quote. Changing `max_credits` keeps it, and **Set max_credits to…** copies the top of the range. |
 | **Run** with `estimate_only` on | Uses the actual `VIDEO` input, connected settings and exact upload size after any conversion or audio removal. Returns the estimate through `report` and skips nodes that need this node's video output. Upstream and independent nodes can still run and incur costs. |
 | **Run** with `estimate_only` off | Checks for a [matching job](#duplicate-job-protection). For a new job, requests a fresh estimate and checks `max_credits` before accepting. This is the default for new nodes and existing workflows. |
 

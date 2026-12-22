@@ -43,6 +43,26 @@ async def check(browser):
     return await response.json()
 
 
+@pytest.mark.parametrize("name,status", [
+    ("topaz_api_key.txt.txt", "misnamed"), ("topaz_api_key", "misnamed"), ("default/topaz_api_key.txt", "misplaced"),
+])
+def test_misplaced_key_file_is_named_but_never_used(host, monkeypatch, name, status):
+    path = host.parent / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("file-secret", encoding="utf-8")
+
+    async def run():
+        async with comfy(monkeypatch) as browser:
+            return await check(browser)
+
+    assert asyncio.run(run()) == {"status": status, "source": None}
+    with pytest.raises(client.KeyConfigError, match="Found topaz_api_key") as error:
+        client.api_key()
+    assert "secret" not in str(error.value) and str(host.parent) not in str(error.value)
+    host.write_text("right-key", encoding="utf-8")
+    assert client.api_key() == "right-key"
+
+
 def test_checks_only_on_demand_using_the_same_key_as_jobs(host, monkeypatch, caplog):
     calls = []
 

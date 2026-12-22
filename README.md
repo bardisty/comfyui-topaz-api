@@ -608,7 +608,7 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | Problem | What to check |
 | --- | --- |
 | I can't find the nodes | Check the [Manager install notes](#comfyui-manager), restart ComfyUI, refresh the page and search for `own key`. Check the startup log for import errors. |
-| My key is missing or rejected | [Check the key source](#check-your-key-and-balance). Save just the key on one line in a UTF-8 file. Check for an extra `.txt` extension. If `TOPAZ_API_KEY` is set, changing the file has no effect. Restart ComfyUI after editing the environment variable. |
+| My key is missing or rejected | [Check the key source](#check-your-key-and-balance). Save just the key on one line in a UTF-8 file. The check also spots a file with an extra `.txt` or one saved inside `default/`. If `TOPAZ_API_KEY` is set, changing the file has no effect. Restart ComfyUI after editing the environment variable. |
 | The check timed out or Topaz is unavailable | The check couldn't verify the key. Check the host's connection and try **Refresh** later. |
 | I see an estimate but the job fails | The image estimate runs locally. Use [Check API key & balance](#check-your-key-and-balance) to verify the key and compare the estimate with available credits. |
 | The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered, or run with [`estimate_only` on](#image-credit-estimates) to check the actual batch. |

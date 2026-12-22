@@ -77,7 +77,7 @@ test("refresh clears stale counts and distinguishes zero, hidden, rejected and u
   assert.equal(field(".source").textContent, "topaz_api_key.txt in the ComfyUI user folder");
   assert.deepEqual(counts(), ["Available", "0"]);
   assert.match(field(".message").textContent, /No credits available/);
-  for (const [status, heading] of [["hidden", /verified/], ["rejected", /rejected/], ["missing", /No API key/],
+  for (const [status, heading] of [["hidden", /verified/], ["rejected", /rejected/], ["missing", /No API key/], ["misnamed", /Rename/], ["misplaced", /Move/],
                                    ["timeout", /too long/], ["ok", /Couldn’t verify/], ["unexpected", /Couldn’t verify/]]) {
     data = { status, source: "private", available_credits: "private", error: "private" };
     await refresh();

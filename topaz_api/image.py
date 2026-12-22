@@ -271,6 +271,26 @@ def _add_image(output, pixels, index, batch, alpha, crop):
     return output
 
 
+def _failure_detail(exc, index, batch, ids, costs, each):
+    """Say what was submitted and what to do next. Offer recovery only when there is an ID to recover."""
+    # A 4xx refusal or a local check stops this image before Topaz starts a job.
+    unsent = len(ids) == index and isinstance(exc, (TopazHTTPError, ValueError))
+    parts = [f"Topaz image {index + 1}/{batch}."]
+    if ids:
+        parts.append(f"Process IDs: {', '.join(ids)}. Completed: {len(costs)}. Reported credits: {_reported(costs)}.")
+        parts.append("Queuing the same images again in the same order reuses the finished ones without a new charge."
+                     if unsent else "Use Retrieve Image with these IDs. Check the dashboard before resubmitting.")
+        parts.append("Completed results are available from Topaz for 7 days.")
+    else:
+        parts.append("Nothing was submitted." if unsent else "No process ID confirmed.")
+    if unsent and isinstance(exc, TopazHTTPError) and exc.status == 402:
+        left = batch - index
+        cost = each * left
+        parts.append(f"About {cost} {'credit' if cost == 1 else 'credits'} needed for "
+                     f"{left} {'image' if left == 1 else 'images'}.")
+    return " ".join(parts)
+
+
 class TopazImageUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -400,10 +420,7 @@ class TopazImageUpscale(io.ComfyNode):
                     output = _add_image(output, pixels[..., :3], index, batch, alpha, crop)
                     progress.update_absolute((index + 1) * 100)
                 except BaseException as exc:
-                    detail = (f"Topaz image {index + 1}/{batch}. Process IDs: {', '.join(ids) or 'none confirmed'}. "
-                              f"Completed: {len(costs)}. Reported credits: {_reported(costs)}. "
-                              "Use Retrieve Image with confirmed IDs. Check the dashboard before resubmitting. "
-                              "Completed results are available from Topaz for 7 days.")
+                    detail = _failure_detail(exc, index, batch, ids, costs, each)
                     logging.warning("%s", detail)
                     if not isinstance(exc, Exception) or isinstance(exc, comfy.model_management.InterruptProcessingException):
                         raise

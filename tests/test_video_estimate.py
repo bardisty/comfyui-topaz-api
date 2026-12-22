@@ -857,6 +857,16 @@ def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_
         body["output"], body["output"]]
 
 
+def test_size_limit_names_the_dimensions_of_an_upright_source(setup):
+    setup.update(model={"model": "Starlight 2.7", "sharpness": 4}, output_width=4500)
+    with pytest.raises(ValueError, match="4500×2532"):
+        run(setup)
+    setup.update(model={"model": "Proteus", "parameters": "Auto"}, encoder="H264", output_width=5000)
+    with pytest.raises(ValueError, match="5000×2812.*Use H265"):
+        run(setup)
+    video._json.assert_not_awaited()
+
+
 def test_changed_aspect_ratio_warns_and_uses_new_quote_for_limit(setup):
     quote = {"requestId": RID, "estimates": {"cost": [2, 4]}}
     video._json.side_effect = [quote, {"available_credits": 10}, quote]

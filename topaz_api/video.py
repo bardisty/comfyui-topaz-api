@@ -568,10 +568,13 @@ class TopazVideoUpscale(io.ComfyNode):
         target = (filters[0]["model"], resolution, ENCODERS[encoder][0], output_width, output_height)
         try:
             output_size(src_w, src_h, *target)
-        except OutputSizeError:
+        except OutputSizeError as exc:
             if bool(output_width) == bool(output_height):
                 raise
-            output_size(src_h, src_w, *target)
+            try:
+                output_size(src_h, src_w, *target)
+            except OutputSizeError:
+                raise exc from None
         key = api_key()
 
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),

@@ -984,6 +984,43 @@ def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_
         body["output"], body["output"]]
 
 
+def test_queue_check_rejects_settings_that_can_never_run(monkeypatch):
+    monkeypatch.setenv("TOPAZ_API_KEY", "local-test-key")
+    monkeypatch.setattr(video.folder_paths, "get_output_directory", lambda: "/output")
+    monkeypatch.setattr(video.folder_paths, "is_within_directory", lambda output, folder: ".." not in folder)
+    good = dict(model={"model": "Proteus"}, interpolation={"interpolation": "Apollo"}, encoder="H264",
+                filename_prefix="video/topaz", max_credits=5, output_width=1920, output_height=1080)
+
+    def check(**options):
+        return video.TopazVideoUpscale.validate_inputs(**good | options)
+
+    assert check() is True
+    only = dict(model={"model": video.NO_UPSCALE})
+    assert check(**only, output_width=0, output_height=0) is True
+    for match, options in {
+        "Apollo or Chronos": dict(model={"model": "Starlight 2.7"}, interpolation={"interpolation": "Aion"}),
+        "Nothing to do": dict(only, interpolation={"interpolation": "off"}),
+        "keeps the source size": dict(only, output_height=0),
+        "multiple of 4": dict(output_width=1921, output_height=0),
+        "4096 px per side.*4500×2532": dict(output_width=4500, output_height=2532),
+        "encoder": dict(encoder="GIF"),
+        "between 0 and 16,384": dict(output_height=20000),
+        "nonnegative": dict(max_credits=-1),
+        "output folder": dict(filename_prefix="../clip"),
+    }.items():
+        with pytest.raises(ValueError, match=match):
+            check(**options)
+    # An estimate saves no file. Connected values are None and are checked when they arrive.
+    assert check(filename_prefix="../clip", estimate_only=True) is True
+    for name in good:
+        assert check(**{name: None}) is True
+    assert check(model={"model": None, "sharpness": 4}, interpolation={"interpolation": None}) is True
+    monkeypatch.delenv("TOPAZ_API_KEY")
+    for estimate in (True, False, None):
+        with pytest.raises(client.KeyConfigError):
+            check(estimate_only=estimate)
+
+
 def test_size_limit_names_the_dimensions_of_an_upright_source(setup):
     setup.update(model={"model": "Starlight 2.7", "sharpness": 4}, output_width=4500)
     with pytest.raises(ValueError, match="4500×2532"):

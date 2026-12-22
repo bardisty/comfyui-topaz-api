@@ -139,6 +139,31 @@ def test_video_restart_reuses_exact_upload_with_new_name_and_limit(render, tmp_p
     assert video.video_upload._put.await_count == 2
 
 
+@pytest.mark.parametrize("model,name", [
+    ("Proteus + Apollo", "Proteus-Apollo"), ("Starlight 2.7", "Starlight-2.7"), ("Astra 2 (creative)", "Astra-2-creative"),
+    ("../private\\C:name", "private-C-name"), ("...", "topaz"), (None, "topaz"),
+])
+def test_model_name_in_a_prefix_is_safe_for_files(model, name):
+    assert video.fill_prefix("video/%model%/%model%_%year%", model) == f"video/{name}/{name}_%year%"
+    assert video.fill_prefix("video/topaz", model) == "video/topaz"
+
+
+def test_prefix_names_test_clips_and_retrieved_videos_by_model(render, monkeypatch, tmp_path):
+    prefixes = []
+
+    def save(prefix, *args):
+        prefixes.append(prefix)
+        return str(tmp_path), f"clip{len(prefixes)}", 1, "", ""
+
+    monkeypatch.setattr(video.folder_paths, "get_save_image_path", save)
+    run(dict(render, filename_prefix="video/%model%"))
+    # The name is not part of the match, so this saves another copy of the same job.
+    assert json.loads(run(dict(render, filename_prefix="video/%model%_again"))[2])["items"][0]["reused"]
+    asyncio.run(video.TopazRetrieveVideo.execute(RID, "video/%model%"))
+    asyncio.run(video.TopazRetrieveVideo.execute(RID[:-1] + "b", "video/%model%"))
+    assert prefixes == ["video/Proteus", "video/Proteus_again", "video/Proteus", "video/topaz"]
+
+
 @pytest.mark.parametrize("change", [
     {"render_version": 1}, {"audio": "Convert to AAC"}, {"compression": "High"},
     {"output_width": 1920}, {"model": {"model": "Gaia CG", "parameters": "Auto"}},

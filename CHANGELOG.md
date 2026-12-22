@@ -2,46 +2,43 @@
 
 What changed in each Topaz API release, newest first. Each release's [GitHub release page](https://github.com/bardisty/comfyui-topaz-api/releases) shows the same notes, with the list of merged pull requests under them.
 
-## 0.4.0: Live job status, fewer wasted credits and settings in job history
+## 0.4.0: Live progress, fewer wasted credits and saved job settings
 
 ### Before you update
 
-- **Image Upscale** and **Video Upscale** keep your saved settings and connections. Restart ComfyUI and refresh the page after updating, or **Estimate credits** can fail.
-- **Topaz nodes behind a switch that is off** now need an API key, because paid upscales check for one when you queue. Bypass them with **Ctrl+B** to run the workflow without a key.
-- **List inputs** now run up to four images or two videos at a time. Before, every item started at once, so a long list can take longer.
-- **Failed videos** render again when you queue the same settings. Before, you had to change `render_version`. The new run gets a fresh quote and checks `max_credits`.
+- **Restart ComfyUI and refresh the page** after updating, or **Estimate credits** can fail. Saved workflows keep their settings and connections.
+- **Image Upscale** and **Video Upscale** now check for your API key when you click **Run**, even behind a switch that is off. Bypass them with **Ctrl+B** to run a workflow without a key. Local image estimates still don't need one.
+- **List inputs** now run up to four images or two videos at a time instead of all at once. Long lists can take longer, but **Stop** now cancels the waiting items before they cost anything.
+- **Failed videos** start a new render when you run the same settings again. Before, you had to change `render_version`. Topaz doesn't charge for failed jobs, and the new run checks `max_credits` again.
 
 ### New
 
-#### Follow a job while it runs
+#### Progress and job history
 
-- **All four upscale and retrieval nodes** show the current step and a running timer, with a percentage when one is available. Batches name the image, and lists show a line for each running item.
+- **All four upscale and retrieval nodes** show the current step, a running timer and a percentage when available. Batches show which image is running, and lists show each active item.
+- **Job history** saves each new job's settings, but never your prompt. **Copy settings** puts them on the clipboard. You can search by setting or date, or filter to **Today** or **Last 7 days**. See [Job history](https://github.com/bardisty/comfyui-topaz-api/blob/v0.4.0/README.md#job-history).
 
-#### Avoid wasted credits
+#### Credit estimates and checks
 
-- **Image Upscale** and **Video Upscale** catch a missing key and settings that can't work when you queue, before any other node starts.
+- **Image Upscale** and **Video Upscale** catch a missing key or settings that can't work as soon as you click **Run**, not after a long generation. Other outputs in the workflow still run.
 - **Image Upscale** offers a slightly smaller size when it saves a credit. For example, a 1024 × 1024 image with `Bloom 2` costs 2 credits at 2000 × 2000 instead of 3 at 2048 × 2048.
-- **Video Upscale** keeps your quote when you change `max_credits`. **Set max_credits to…** copies the top of the quoted range.
-- **Video Upscale** warns you when you switch from **Test clip** back to **Full video** with `estimate_only` off.
+- **Image Upscale** remembers the input size from your last run when it can't read it from the workflow, such as for images from a subgraph or an API node. These prices are marked **Last run**.
+- **Video Upscale** keeps your quote when you change `max_credits`. Click **Set max_credits to…** to use the top of the quoted range as your limit.
+- **Video Upscale** warns you if you switch from **Test clip** back to **Full video** with `estimate_only` off.
 
-#### Set sizes and file names
+#### Output sizes and file names
 
-- **Image Upscale** adds `output_long_edge`. One value suits both portrait and landscape images. See [custom output dimensions](https://github.com/bardisty/comfyui-topaz-api/blob/v0.4.0/README.md#custom-output-dimensions).
-- **Image Upscale** remembers the input size from the last run when it can't read it from the workflow, such as for images from a subgraph or an API node. The live estimate marks these prices **Last run**. It also reads sizes through more samplers, image scaling and bypassed nodes.
-- **Video Upscale** and **Retrieve Video** accept `%model%` in `filename_prefix`. `video/%model%` saves files such as `video/Proteus_00001_.mp4`.
-
-#### Find out how you made a result
-
-- **Job history** shows the settings behind each new job, with a button to copy them. Prompt text is never saved. Search by setting or date, or show only today or the last seven days. See [Job history](https://github.com/bardisty/comfyui-topaz-api/blob/v0.4.0/README.md#job-history).
-- **Compare images** is a new [example workflow](https://github.com/bardisty/comfyui-topaz-api/blob/v0.4.0/example_workflows/compare-images.json) for inspecting two images with a slider. It needs no API key or credits.
+- **Image Upscale** adds `output_long_edge`, so one size works for both portrait and landscape images. See [custom output dimensions](https://github.com/bardisty/comfyui-topaz-api/blob/v0.4.0/README.md#custom-output-dimensions).
+- **Video Upscale** and **Retrieve Video** accept `%model%` in `filename_prefix`, so `video/%model%` saves files like `video/Proteus_00001_.mp4`.
 
 ### Fixed
 
-- **Image Upscale** and **Video Upscale** say what to do when Topaz refuses a request, such as for a bad key or missing credits, instead of showing raw JSON. The key check also spots a key file with the wrong name or in the wrong folder.
-- **Video Upscale** checks `filename_prefix` before a paid render. Before, a bad path failed after the render, and on Windows a colon could hide the finished video.
-- **Video Upscale** no longer says it is waiting after a job fails or you stop the run. The request ID and **Review cancellation…** stay on the node.
+- **Image Upscale** and **Video Upscale** tell you what to do when Topaz refuses a request, such as for a bad key or missing credits, instead of showing raw JSON.
+- **Check API key & balance** points out a misnamed key file or one saved in the `default` folder.
+- **Video Upscale** checks `filename_prefix` before a paid render. Before, a bad path failed after the render, and a colon could hide the finished video on Windows.
+- **Video Upscale** no longer says it is waiting after a job fails or you click **Stop**. The request ID and **Review cancellation…** stay on the node.
 - **Video Upscale** shows the right dimensions when a custom size is over the limit.
-- **Image Upscale** keeps a typed input size and batch size when you set both output dimensions.
+- **Image Upscale** no longer clears the batch size you typed when you set both `output_width` and `output_height`.
 
 ## 0.3.0: Video credit estimates, test clips and job recovery
 

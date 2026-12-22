@@ -585,6 +585,8 @@ This example uses sample data. [Topaz estimates a full refund before processing 
 
 **If Topaz [refuses the credit reservation (HTTP 402)](https://developer.topazlabs.com/getting-started/errors)**, add credits and queue again with the same `render_version`. Video Upscale gets a fresh quote and checks `max_credits` again. You can also keep the same version if you stopped before the node sent the acceptance request.
 
+**If Topaz reports that the job failed**, queue again with the same `render_version`. Topaz [doesn't charge for failed jobs](https://developer.topazlabs.com/getting-started/faqs), so Video Upscale gets a fresh quote, checks `max_credits` and starts a new render. Canceled and expired jobs still need an unused `render_version`.
+
 **If acceptance timed out or the connection dropped**, check the request ID in [Job history](#job-history) or the ComfyUI log. The node keeps that ID so a retry checks the existing request. Confirm its status with Topaz before choosing a new paid render.
 
 If ComfyUI stopped, restarted or lost the connection after upload, use **Topaz API: Retrieve Video (own key)** with the same Topaz account. This works even if you no longer have the source file. If Video Upscale finds a matching request but can't retrieve it, it stops without starting another paid render.

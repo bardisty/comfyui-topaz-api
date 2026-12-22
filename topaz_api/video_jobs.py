@@ -64,6 +64,14 @@ class _Unavailable(RuntimeError):
     """A known state where repeating the same GET will not recover a video."""
 
 
+class JobFailed(RuntimeError):
+    """Topaz doesn't charge for a failed job, so the same video can be submitted again."""
+
+
+class _Failed(_Unavailable):
+    pass
+
+
 async def _poll(session, api, rid, recovering, entry=None):
     progress = comfy.utils.ProgressBar(100)
     last = None
@@ -83,6 +91,8 @@ async def _poll(session, api, rid, recovering, entry=None):
         if state in ("failed", "canceling", "cancelling", "canceled", "cancelled", "error", "expired", "deleted"):
             code = status.get("errorCode")
             reason = f" ({code})" if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code) else ""
+            if state in ("failed", "error"):
+                raise _Failed(f"Job failed{reason}. Topaz doesn't charge for failed jobs.")
             raise _Unavailable(f"Job {state}{reason}. Check the request in Topaz.")
         if state == "complete":
             progress.update_absolute(100)
@@ -161,7 +171,8 @@ async def receive(session, api, rid, path, *, recovering, entry=None):
         await _interruptible(_download(status.get("download"), path), check)
         return status
     except _Unavailable as exc:
-        raise RuntimeError(f"Topaz request {rid}. {exc}") from None
+        error = JobFailed if isinstance(exc, _Failed) else RuntimeError
+        raise error(f"Topaz request {rid}. {exc}") from None
     except TopazHTTPError as exc:
         if exc.status in (404, 410):
             raise RuntimeError(f"Topaz request {rid} was not found or expired. Check the ID and account.") from None

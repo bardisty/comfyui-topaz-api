@@ -54,6 +54,12 @@ jobs:
           title=$(cat "$RUNNER_TEMP/title.txt")
 
           if gh release view "$TAG" > /dev/null 2>&1; then
+            # A cover image added above the notes by hand isn't in CHANGELOG.md. Keep it.
+            cover=$(gh release view "$TAG" --json body --jq '.body | split("\n")[0] | rtrimstr("\r") | select(startswith("!["))')
+            if [ -n "$cover" ]; then
+              printf '%s\n\n%s\n' "$cover" "$(cat "$RUNNER_TEMP/notes.md")" > "$RUNNER_TEMP/notes.md.new"
+              mv "$RUNNER_TEMP/notes.md.new" "$RUNNER_TEMP/notes.md"
+            fi
             gh release edit "$TAG" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
             echo "Updated the $TAG release: $title"
           else

@@ -4,6 +4,8 @@ What changed in each Topaz API release, newest first. Each release's [GitHub rel
 
 ## 0.4.0: Live progress, fewer wasted credits and saved job settings
 
+See each job's progress on the node while it runs, and look up the settings behind past results in Job history. Image Upscale can size images by their longest edge and shows when a slightly smaller size saves a credit. A missing key or settings that can't work are caught as soon as you click Run. Video files can include the model name. After updating, restart ComfyUI and refresh the page.
+
 ### Before you update
 
 - **Restart ComfyUI and refresh the page** after updating, or **Estimate credits** can fail. Saved workflows keep their settings and connections.

@@ -46,10 +46,14 @@ Every node id starts with `TopazAPI`. `web/reports.js` shows the report box only
 
 A release is its own pull request, titled `chore: release X.Y.Z`. It bumps `version` in `pyproject.toml` and adds a section for that version at the top of [CHANGELOG.md](CHANGELOG.md). A test fails while the version in `pyproject.toml` has no section, so the two always land together; `python .github/scripts/release_notes.py check` runs the same check on its own. Merging publishes to the Comfy Registry and creates the GitHub release ([`.github/workflows/release.yml`](.github/workflows/release.yml)). Its notes are the section, with GitHub's list of merged pull requests folded under it. To correct the notes later, edit the section in a pull request. Once it merges, the release page follows, for the current version only.
 
+Start the section with one plain-text paragraph of at most 500 characters. Lead with the main change and mention anything people have to do. The Comfy Registry shows it as the version's changelog, with only the first two lines in its version list, so leave out Markdown. Publishing sends this paragraph and a link to the GitHub release, and the check fails without it. Later edits update the GitHub release only. To correct a published Registry entry, update its changelog through the Registry API.
+
 Write the section for people updating the pack: what they'll notice and what they have to do. Work from the bodies of the pull requests merged since the last release and `git diff --stat vPREVIOUS..HEAD`. Check the code when a pull request body and the code disagree. Don't copy pull request titles; GitHub's list already has them.
 
 ```markdown
 ## X.Y.Z: A few words on the main change
+
+One short summary paragraph without Markdown.
 
 ### Before you update
 

@@ -2,6 +2,8 @@ import asyncio
 import json
 import os
 import stat
+import threading
+from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -10,6 +12,9 @@ import folder_paths
 
 KEY_ENV = "TOPAZ_API_KEY"
 KEY_FILE = "topaz_api_key.txt"
+JOB_SLOTS = {"image": 4, "video": 2}
+_slots = {kind: [] for kind in JOB_SLOTS}
+_lock = threading.Lock()
 
 # Refusals with a known next step, from Topaz's error guide. Other codes keep
 # Topaz's own message, which can name the setting to change.
@@ -103,6 +108,26 @@ async def _interruptible(operation, check):
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@asynccontextmanager
+async def job_slot(kind, check):
+    """Take turns in arrival order. ComfyUI starts every item of a list input at once, and each could be
+    a paid job. Prompts can run on different event loops, so an asyncio semaphore can't be shared."""
+    ticket, queue = object(), _slots[kind]
+    with _lock:
+        queue.append(ticket)
+    try:
+        while True:
+            check()
+            with _lock:
+                if queue.index(ticket) < JOB_SLOTS[kind]:
+                    break
+            await asyncio.sleep(0.2)
+        yield
+    finally:
+        with _lock:
+            queue.remove(ticket)
 
 
 class TopazHTTPError(RuntimeError):

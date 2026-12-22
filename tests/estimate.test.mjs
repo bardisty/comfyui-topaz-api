@@ -17,7 +17,7 @@ globalThis.document = {
   createElement: (name) => name === "topaz-credit-estimate" ? new Box() : new HTMLElement(),
 };
 globalThis.ResizeObserver = class { observe() {} };
-const { dimensions, estimate } = await import("../web/estimate.js");
+const { cheaperSize, dimensions, estimate } = await import("../web/estimate.js");
 const pricing = {
   topaz_rates: { "Standard 2": 24, "Wonder 4": 8, "Bloom 2": 2, "High Fidelity 3": 24, "Recover 3": 4 },
   topaz_max_side: 32000, topaz_max_pixels: 178956970,
@@ -211,6 +211,89 @@ test("guide prices use current scale, limit and manual batch without changing th
   assert.equal(upscale.widgets[0].value, "Standard 2");
   upscale.inputs.push({ name: "scale", link: 7 });
   assert.equal(widget.modelCosts()["Wonder 4"], "Estimate unavailable");
+});
+
+test("setting both output sizes keeps manual entries and still counts the batch", () => {
+  const source = node("Unknown", { width: 64 });
+  const sources = { image: source };
+  const upscale = node("TopazAPIImageUpscale", {
+    model: "Bloom 2", scale: 2, output_width: 0, output_height: 0 }, sources);
+  Object.assign(upscale, { size: [300, 300], computeSize: () => [300, 300], setSize() {} });
+  const widget = {};
+  let box;
+  upscale.addDOMWidget = (_, type, el) => { box = el; return widget; };
+  extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
+  extension.nodeCreated(upscale);
+  const edit = (key, value) => { upscale.widgets.find(w => w.name === key).value = value; };
+  const read = () => { box.refresh(); return box.heading.textContent; };
+  const type = values => box.fields.forEach((field, i) => { field.value = String(values[i] ?? ""); field.valueAsNumber = values[i] ?? NaN; });
+  read();
+  type([1024, 1024, 8]);
+  assert.equal(read(), "Manual  Est. 24 credits");
+  assert.ok(box.labels.every(label => !label.hidden));
+  edit("output_width", 2048);
+  assert.equal(read(), "Manual  Est. 24 credits");
+  // The text stays the same here, so only the fields show the change.
+  edit("output_height", 2048);
+  assert.equal(read(), "Manual  Est. 24 credits");
+  assert.equal(box.manual.hidden, false);
+  assert.deepEqual(box.labels.map(label => !!label.hidden), [true, true, false]);
+  assert.equal(widget.modelCosts()["Standard 2"], "Manual  Est. 8 credits");
+  type([]);
+  assert.equal(read(), "Est. 3 credits / image");
+  type([undefined, undefined, 2]);
+  assert.equal(read(), "Manual  Est. 6 credits");
+  edit("output_height", 0);
+  assert.match(read(), /output MP/);
+  assert.deepEqual(box.fields.map(field => field.value), ["", "", "2"]);
+  source.widgets[0].value = 128;
+  read();
+  assert.deepEqual(box.fields.map(field => field.value), ["", "", ""]);
+  type([512, 512, 3]);
+  sources.image = node("EmptyImage", { width: 512, height: 512, batch_size: 1 });
+  edit("output_width", 0);
+  assert.equal(read(), "Est. 1 credit");
+  assert.equal(box.manual.hidden, true);
+});
+
+test("a slightly smaller size is offered only when it saves a credit", () => {
+  const settings = { model: "Bloom 2", scale: 2, output_width: 0, output_height: 0 };
+  const offer = (changes, source) => cheaperSize(node("TopazAPIImageUpscale", { ...settings, ...changes }), source, pricing);
+  assert.deepEqual(offer({}, { w: 1024, h: 1024 }), { side: "output_width", size: 2000, w: 2000, h: 2000, each: 2 });
+  assert.deepEqual(offer({}, { w: 832, h: 1216 }), { side: "output_width", size: 1654, w: 1654, h: 2417, each: 2 });
+  assert.deepEqual(offer({ output_height: 2048 }, { w: 1216, h: 832 }),
+    { side: "output_height", size: 2026, w: 2961, h: 2026, each: 3 });
+  assert.equal(offer({ model: "Wonder 4", scale: 4 }, { w: 1024, h: 1024 }).each, 2);
+  for (const [changes, source] of [
+    [{ model: "Standard 2" }, { w: 1024, h: 1024 }], // already one credit
+    [{}, { w: 1536, h: 640 }], // more than 5% over the step
+    [{ scale: 1 }, { w: 2048, h: 2048 }], // would shrink the source
+    [{ output_width: 2048, output_height: 2048 }, { w: 1024, h: 1024 }], // exact size requested
+    [{}, null], [{ scale: 6 }, { w: 9000, h: 9000 }],
+  ]) assert.equal(offer(changes, source), null);
+  const wired = node("TopazAPIImageUpscale", settings, { output_width: node("Unknown") });
+  assert.equal(cheaperSize(wired, { w: 1024, h: 1024 }, pricing), null);
+});
+
+test("choosing the cheaper size edits one control in one undo step", () => {
+  const source = node("EmptyImage", { width: 1024, height: 1024, batch_size: 2 });
+  const upscale = node("TopazAPIImageUpscale", {
+    model: "Bloom 2", scale: 2, output_width: 0, output_height: 0 }, { image: source });
+  Object.assign(upscale, { size: [300, 300], computeSize: () => [300, 300], setSize() {} });
+  const log = [];
+  Object.assign(upscale.graph, { beforeChange: () => log.push("before"), afterChange: () => log.push("after") });
+  upscale.onWidgetChanged = (...args) => log.push(args.slice(0, 3));
+  let box;
+  upscale.addDOMWidget = (_, type, el) => { box = el; return {}; };
+  extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
+  extension.nodeCreated(upscale);
+  box.refresh();
+  assert.equal(box.saving.hidden, false);
+  assert.equal(box.saving.textContent, "Use 2000 × 2000 for 4 credits");
+  box.saving.onclick();
+  assert.deepEqual(log, ["before", ["output_width", 2000, 0], "after"]);
+  assert.equal(box.saving.hidden, true);
+  assert.equal(box.heading.textContent, "Est. 4 credits");
 });
 
 test("manual prices reject invalid dimensions and out-of-range scale", () => {

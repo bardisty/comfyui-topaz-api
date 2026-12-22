@@ -47,7 +47,8 @@ def announce(rid, width, height, *, reused=False):
         running, _ = server.prompt_queue.get_current_queue_volatile()
         for _, prompt_id, _, extra, *_ in running:
             if prompt_id == context.prompt_id and extra.get("client_id"):
-                event = {"node_id": context.node_id, "request_id": rid, "width": width, "height": height}
+                event = {"prompt_id": prompt_id, "node_id": context.node_id, "request_id": rid,
+                         "width": width, "height": height}
                 if reused:
                     event["reused"] = True
                 workflow = (extra.get("extra_pnginfo") or {}).get("workflow") or {}

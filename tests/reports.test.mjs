@@ -10,15 +10,14 @@ class Element {
   setAttribute(name, value) { this[name] = value; }
 }
 
-let extension, videoRequest;
+let extension;
+const events = {};
+const videoRequest = event => events["topaz-video-request"](event);
 const app = {
   registerExtension(ext) { extension = ext; },
   extensionManager: { setting: { get: () => false } },
 };
-const api = { addEventListener(name, listener) {
-  assert.equal(name, "topaz-video-request");
-  videoRequest = listener;
-} };
+const api = { addEventListener(name, listener) { events[name] = listener; } };
 globalThis.window = { comfyAPI: { app: { app }, api: { api } } };
 globalThis.document = { head: new Element("head"), createElement: tag => new Element(tag) };
 globalThis.ResizeObserver = class {
@@ -108,6 +107,29 @@ test("the running video report offers cancellation until the final report on Nod
   node.onExecuted({ text: ["Done"] });
   assert.equal(text.children.length, 1);
   assert.equal(text.children[0].textContent, "Done");
+});
+
+test("a failed or stopped run replaces the waiting message and keeps its request", () => {
+  const nodes = [1, 2, 3].map(() => Object.assign(new Node(), { comfyClass: "TopazAPIVideoUpscale" }));
+  const text = node => node.widgets[0].options.getValue();
+  app.extensionManager.setting.get = () => false;
+  app.graph = { id: "active", getNodeById: id => nodes[id - 1] };
+  const start = (node_id, prompt_id) => videoRequest({ detail: {
+    prompt_id, node_id: String(node_id), workflow_id: "active", request_id: "job-" + node_id } });
+  start(1, "first");
+  start(2, "first");
+  start(3, "second");
+  events.execution_error({ detail: { prompt_id: "first", node_id: "1", exception_message: "Topaz request job-1. Job failed.\n" } });
+  assert.match(text(nodes[0]), /^WARNING Topaz request job-1\. Job failed\.\nCheck the job in Job history/);
+  assert.match(text(nodes[1]), /^This run stopped before the video was saved\.\nTopaz request job-2/);
+  assert.equal(nodes[1].widgets[0].box.children[0].children[0].children.at(-1).textContent, "Review cancellation…");
+  assert.match(text(nodes[2]), /Stop ends the local wait/);
+  nodes[2].onExecuted({ text: ["Saved"] });
+  events.execution_interrupted({ detail: { prompt_id: "second", node_id: "9" } });
+  assert.equal(text(nodes[2]), "Saved");
+  start(3, "third");
+  events.execution_interrupted({ detail: { prompt_id: "third", node_id: "3" } });
+  assert.match(text(nodes[2]), /^This run stopped/);
 });
 
 for (const modern of [false, true]) {

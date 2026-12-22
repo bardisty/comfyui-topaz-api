@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from topaz_api import comfy_entrypoint, duplicates, history, image
+from topaz_api import client, comfy_entrypoint, duplicates, history, image
 
 
 def test_guide_covers_every_priced_image_model_once():
@@ -260,6 +260,61 @@ def mock_batch(monkeypatch):
 
 def run_batch(limit=0, model="Wonder 4", size=2):
     return asyncio.run(image.TopazImageUpscale.execute(Batch(size), {"model": model}, 2, limit))
+
+
+def test_list_items_take_turns(mock_batch, monkeypatch):
+    # ComfyUI starts the node for every list item without waiting for the previous one.
+    submitted = []
+
+    async def submit(api, endpoint, fields, data):
+        submitted.append(f"job-{len(submitted)}")
+        return submitted[-1]
+
+    async def run():
+        release = asyncio.Event()
+
+        async def download(api, storage, pid):
+            await release.wait()
+            return np.zeros((8, 12, 3), dtype=np.uint8)
+
+        monkeypatch.setattr(image, "_submit", submit)
+        monkeypatch.setattr(image, "_download", download)
+        jobs = [asyncio.ensure_future(image.TopazImageUpscale.execute(Batch(1), {"model": "Wonder 4"}, 2, render_version=i))
+                for i in range(10)]
+        while len(submitted) < client.JOB_SLOTS["image"]:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        assert len(submitted) == 4
+        release.set()
+        return await asyncio.gather(*jobs)
+
+    ids = [json.loads(data)["items"][0]["id"] for _, _, data in asyncio.run(run())]
+    assert set(ids[:4]) == set(submitted[:4]) and sorted(ids) == sorted(submitted) and len(ids) == 10
+    assert not client._slots["image"]
+
+
+def test_stop_drops_list_items_that_are_still_waiting(mock_batch, monkeypatch):
+    stopped = False
+
+    async def poll(*args, **kwargs):
+        nonlocal stopped
+        stopped = True
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(image, "_poll", poll)
+    monkeypatch.setattr(image, "_cancel", AsyncMock())
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: stopped)
+    interrupted = image.comfy.model_management.InterruptProcessingException
+
+    async def run():
+        jobs = [asyncio.ensure_future(image.TopazImageUpscale.execute(Batch(1), {"model": "Wonder 4"}, 2, render_version=i))
+                for i in range(10)]
+        await asyncio.wait(jobs)
+        return [type(job.exception()) for job in jobs]
+
+    assert asyncio.run(run()) == [interrupted] * 10
+    assert 1 <= mock_batch.await_count <= client.JOB_SLOTS["image"]
+    assert not client._slots["image"]
 
 
 def test_new_models_keep_separate_jobs_and_history_names(mock_batch):

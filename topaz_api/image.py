@@ -15,7 +15,7 @@ import comfy.utils
 from comfy_api.latest import io
 
 from . import duplicates, history, metadata
-from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key
+from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key, job_slot
 from .dimensions import custom_size, size_inputs
 from .image_models import MODEL_GUIDE, MP_PER_CREDIT, model_options, request_fields
 from .transparency import apply_alpha, fill_hidden, source_alpha
@@ -372,7 +372,7 @@ class TopazImageUpscale(io.ComfyNode):
         ids, costs, warnings, items = [], [], [], []
         used = reused = 0
         output = None
-        async with _sessions(key) as (api, storage):
+        async with job_slot("image", _check_interrupt), _sessions(key) as (api, storage):
             for index, frame in enumerate(image):
                 try:
                     _check_interrupt()

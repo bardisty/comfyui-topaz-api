@@ -33,7 +33,7 @@ def estimate(monkeypatch, _history_directory):
         args.update(options)
         result, report, raw, ui = asyncio.run(image.TopazImageUpscale.execute(SimpleNamespace(shape=shape), **args))
         assert isinstance(result, Blocked)
-        assert ui == {"text": (report,)}
+        assert ui == {"text": (report,), "topaz_input": ([shape[2], shape[1], shape[0]],)}
         assert not list(_history_directory.iterdir())
         return report, json.loads(raw)
 

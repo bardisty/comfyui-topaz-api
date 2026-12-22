@@ -6,6 +6,11 @@ const NODE = "TopazAPIImageUpscale";
 const manualLabels = ["Width", "Height", "Batch size"];
 let pricing;
 const fileSizes = new WeakMap();
+const panels = new WeakMap();
+// The input each node received in its last run, for sources that only resolve at run time.
+// Keyed by ID so it survives switching workflow tabs. Never saved with the workflow.
+const lastInputs = new Map();
+const nodeKey = node => [app.graph?.id, node.graph?.id, node.id].join(":");
 
 function connected(node, name) {
   const index = node.inputs?.findIndex((slot) => slot.name === name);
@@ -15,7 +20,14 @@ function connected(node, name) {
 
 function input(node, name) {
   const index = node.inputs?.findIndex((slot) => slot.name === name);
-  return node.graph && index >= 0 ? node.getInputNode(index) : null;
+  let source = node.graph && index >= 0 ? node.getInputNode(index) : null;
+  // ComfyUI passes a bypassed node's first input of the same type straight through.
+  const { type } = node.inputs?.[index] ?? {};
+  for (let i = 0; source?.mode === 4 && i < 100; i++) {
+    const through = source.inputs?.findIndex((slot) => slot.type === type) ?? -1;
+    source = through < 0 ? null : source.getInputNode(through);
+  }
+  return source;
 }
 
 // A connected widget's stored value may be unrelated to the value it will receive.
@@ -72,6 +84,16 @@ function fileSize(node, file) {
   return cached.size;
 }
 
+function positive(n) {
+  return Number.isSafeInteger(n) && n > 0;
+}
+
+// Python rounds ties to the even number.
+function round(n) {
+  const whole = Math.floor(n);
+  return n - whole === 0.5 ? whole + whole % 2 : Math.round(n);
+}
+
 // Follow only nodes whose output dimensions we understand. Arbitrary preview images
 // can be stale, reduced in size, or even from a different output.
 export function dimensions(node, seen = new Set()) {
@@ -80,17 +102,21 @@ export function dimensions(node, seen = new Set()) {
   const from = (name) => dimensions(input(node, name), seen);
   const get = (name) => value(node, name);
   const type = node.comfyClass ?? node.type;
-  if (node.mode === 4) return null; // bypassed
   switch (type) {
     case "LoadImage":
+    case "LoadImageOutput":
       // A single preview doesn't tell us how many frames an animated file contains.
       return fileSize(node, get("image"));
     case "EmptyImage":
     case "EmptyLatentImage":
     case "EmptySD3LatentImage":
+    case "EmptyFlux2LatentImage":
+    case "EmptyHunyuanImageLatent":
       return { w: get("width"), h: get("height"), batch: get("batch_size") };
     case "KSampler":
     case "KSamplerAdvanced":
+    case "SamplerCustom":
+    case "SamplerCustomAdvanced":
       return from("latent_image");
     case "VAEDecode":
     case "VAEDecodeTiled":
@@ -99,11 +125,20 @@ export function dimensions(node, seen = new Set()) {
       return from("image");
     case "Reroute":
       return from(node.inputs?.[0]?.name);
-    case "ImageScale":
-      if (get("width") && get("height")) {
-        return { w: get("width"), h: get("height"), batch: from("image")?.batch };
-      }
-      return null;
+    case "ImageScale": {
+      const [w, h, source] = [get("width"), get("height"), from("image")];
+      if (w && h) return { w, h, batch: source?.batch };
+      // One side at 0 keeps the proportions, and both leave the image alone.
+      if (w === 0 && h === 0) return source;
+      if (!positive(w || h) || !positive(source?.w) || !positive(source?.h)) return null;
+      return w ? { ...source, w, h: Math.max(1, round(source.h * w / source.w)) }
+        : { ...source, w: Math.max(1, round(source.w * h / source.h)), h };
+    }
+    case "ImageScaleBy": {
+      const [by, source] = [get("scale_by"), from("image")];
+      if (!(by > 0) || !positive(source?.w) || !positive(source?.h)) return null;
+      return { ...source, w: round(source.w * by), h: round(source.h * by) };
+    }
     case NODE: {
       // An estimate returns no image for a downstream upscale. A connected
       // switch can also change the branch at execution time.
@@ -115,10 +150,6 @@ export function dimensions(node, seen = new Set()) {
     default:
       return null;
   }
-}
-
-function positive(n) {
-  return Number.isSafeInteger(n) && n > 0;
 }
 
 // Undefined means a setting is unknown. Null means only the source size is
@@ -234,7 +265,10 @@ class CreditEstimate extends HTMLElement {
       const label = document.createElement("label");
       label.textContent = name;
       field.title = "Source " + name.toLowerCase() + " for estimate only. Does not change the job.";
-      field.addEventListener("input", () => this.refresh());
+      field.addEventListener("input", () => {
+        this.edited = true;
+        this.refresh();
+      });
       label.append(field);
       this.manual.append(label);
       this.labels.push(label);
@@ -266,7 +300,16 @@ class CreditEstimate extends HTMLElement {
     const sourceId = JSON.stringify([upstream?.id, linked, !source, settings]);
     if (sourceId !== this.upstreamId) {
       this.upstreamId = sourceId;
+      this.edited = false;
       for (const field of this.fields) field.value = "";
+    }
+    const last = manual && !this.edited ? lastInputs.get(nodeKey(this.node)) : null;
+    const fromRun = last?.sourceId === sourceId;
+    if (fromRun) {
+      this.fields.forEach((field, i) => {
+        const text = String(last.values[i] ?? "");
+        if (field.value !== text) field.value = text;
+      });
     }
     this.wasManual = manual;
     if (manual) {
@@ -290,15 +333,31 @@ class CreditEstimate extends HTMLElement {
     this.manual.hidden = !manual;
     for (const label of this.labels.slice(0, 2)) label.hidden = batchOnly;
     this.quotedSource = source;
-    this.manualQuote = manual && !!source;
+    this.sourceLabel = manual && source ? (fromRun ? "Last run  " : "Manual  ") : "";
     this.offerSaving();
     const { title, detail, warn } = result;
-    const heading = manual && !(batchOnly && !source) ? "Manual  " + title : title;
+    const heading = (this.sourceLabel || (manual && !batchOnly ? "Manual  " : "")) + title;
     if (this.heading.textContent === heading && this.detail.textContent === detail) return;
     this.heading.textContent = heading;
     this.summary.className = warn ? "estimate-summary warning" : "estimate-summary";
     this.detail.textContent = detail;
     this.title = heading + "\n" + detail;
+  }
+
+  // Items of a list input can differ in size. Then no single size describes the next run.
+  ran(inputs) {
+    if (!Array.isArray(inputs) || !inputs.length) return;
+    this.refresh();
+    const [[w, h, batch]] = inputs;
+    const same = inputs.every(item => item[0] === w && item[1] === h);
+    if (same && [w, h, batch].every(positive)) {
+      lastInputs.set(nodeKey(this.node), { sourceId: this.upstreamId, values: inputs.length > 1 ? [w, h] : [w, h, batch] });
+    } else {
+      lastInputs.delete(nodeKey(this.node));
+    }
+    this.edited = false;
+    for (const field of this.fields) field.value = "";
+    this.refresh();
   }
 
   offerSaving() {
@@ -318,13 +377,21 @@ class CreditEstimate extends HTMLElement {
 if (!customElements.get?.("topaz-credit-estimate")) customElements.define("topaz-credit-estimate", CreditEstimate);
 app.registerExtension({
   name: "TopazAPI.ImageEstimate",
-  beforeRegisterNodeDef(_type, data) {
-    if (data.name === NODE) pricing = data.input?.required?.scale?.[1];
+  beforeRegisterNodeDef(type, data) {
+    if (data.name !== NODE) return;
+    pricing = data.input?.required?.scale?.[1];
+    if (!type) return;
+    const onExecuted = type.prototype.onExecuted;
+    type.prototype.onExecuted = function (message) {
+      onExecuted?.apply(this, arguments);
+      panels.get(this)?.ran(message?.topaz_input);
+    };
   },
   nodeCreated(node) {
     if (node.comfyClass !== NODE || !pricing?.topaz_rates) return;
     const box = document.createElement("topaz-credit-estimate");
     box.init(node);
+    panels.set(node, box);
     const widget = addPanelWidget(node, "credit_estimate", "topaz_credit_estimate", box, box.body, {
       min: 58, max: 240, margin: 4, minWidth: 260,
     });
@@ -334,7 +401,7 @@ app.registerExtension({
       const costs = {};
       for (const model of Object.keys(pricing.topaz_rates)) {
         const quote = estimate(node, box.quotedSource, pricing, model);
-        costs[model] = (box.manualQuote ? "Manual  " : "") + quote.title;
+        costs[model] = box.sourceLabel + quote.title;
       }
       return costs;
     };

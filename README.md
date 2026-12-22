@@ -433,7 +433,7 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 | `encoder` | H.265 10-bit (default), H.265 8-bit, H.264, and AV1 10-bit produce MP4 files. ProRes 422 HQ produces a MOV. |
 | `audio` | [Copy, convert or remove audio](#video-audio). Choose **Remove** to strip audio before upload. |
 | `compression` | Low, Mid, or High for MP4 output. Low gives the largest file and best quality. This is separate from the Precision slider that repairs compression artifacts. |
-| `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. |
+| `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. Add `%year%`, `%month%`, `%day%`, `%width%` or `%height%` to fill in the date or output size. Video Upscale checks the path before it asks for a paid render. |
 | `render_range` | **Full video** (default) processes the connected input. **Test clip** shows `start_seconds` and `duration_seconds` and adds `_test` to the filename prefix. |
 | `upload_crf` | Advanced. H.264 quality for test clips, rotated, trimmed or cropped sources, generated videos and other conversions to MP4. Lower values preserve more detail. The default is 10. Audio removal alone does not re-encode the video track. |
 | `render_version` | Advanced. Leave at **0** to [reuse matching jobs](#duplicate-job-protection). Choose an unused number for another paid render. |
@@ -453,7 +453,7 @@ Topaz [prices images](https://developer.topazlabs.com/getting-started/model-pric
 | Standard Max, Recover 3, Redefine | 4 MP | 2 credits | 5 credits |
 | Bloom 2, Bloom 1 Realism, Bloom 1 Creative | 2 MP | 3 credits | 9 credits |
 
-**`max_credits` stops the upload if the estimated batch cost exceeds your limit.** Its default of **0** disables the check. ComfyUI processes a list one item at a time, so each item gets its own limit. The estimate can't guarantee a final charge.
+**`max_credits` stops the upload if the estimated batch cost exceeds your limit.** Its default of **0** disables the check. ComfyUI runs the node once for each item in a list, so each item gets its own limit. Up to four image items or two videos run at a time, and **Stop** cancels the ones still waiting without a charge. The estimate can't guarantee a final charge.
 
 <details>
 <summary>How the estimate works with connections, batches and retries</summary>

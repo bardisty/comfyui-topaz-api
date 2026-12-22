@@ -217,5 +217,5 @@ def test_request_is_announced_only_to_the_prompt_owner(monkeypatch):
     running[1][3].clear()
     jobs.announce(RID, 1920, 1080)
     server.send_sync.assert_called_once_with("topaz-video-request", {
-        "node_id": "37", "request_id": RID, "width": 1920, "height": 1080, "workflow_id": "active",
+        "prompt_id": "one", "node_id": "37", "request_id": RID, "width": 1920, "height": 1080, "workflow_id": "active",
     }, "owner")

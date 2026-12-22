@@ -1039,4 +1039,8 @@ def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_
             video._json.side_effect = video_preview.TopazHTTPError("POST", "/video/", 401, "sensitive error")
             response = await client.post(url, json=dict(settings, file="clip.mp4"))
             assert response.status == 502 and "sensitive" not in await response.text()
+            assert "rejected the API key" in (await response.json())["error"]
+            video._json.side_effect = video_preview.TopazHTTPError("POST", "/video/", 422, "sensitive error")
+            response = await client.post(url, json=dict(settings, file="clip.mp4"))
+            assert response.status == 502 and "sensitive" not in await response.text()
     asyncio.run(test())

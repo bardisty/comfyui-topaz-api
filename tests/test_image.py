@@ -507,6 +507,31 @@ def test_concurrent_submissions_share_only_confirmed_ids(monkeypatch, pid):
     asyncio.run(run())
 
 
+def test_refusals_say_what_to_do_and_only_offer_recovery_for_submitted_images(mock_batch):
+    def refuse(code):
+        return image.TopazHTTPError("POST", "/image/v1/enhance/async", code, '{"message": "RAW"}')
+
+    mock_batch.side_effect = refuse(401)
+    with pytest.raises(RuntimeError) as error:
+        run_batch()
+    text = str(error.value)
+    assert "Check API key & balance" in text and "HTTP 401" in text and "Nothing was submitted" in text
+    assert not any(word in text for word in ("RAW", "Process IDs", "Retrieve Image", "dashboard"))
+    mock_batch.side_effect = ["one", refuse(402)]
+    with pytest.raises(RuntimeError) as error:
+        run_batch(size=5, model="Bloom 2")
+    text = str(error.value)
+    assert "Add credits" in text and "Process IDs: one. Completed: 1" in text
+    assert "reuses the finished ones" in text and "About 4 credits needed for 4 images." in text
+    assert "dashboard" not in text
+    mock_batch.side_effect = refuse(422)
+    with pytest.raises(RuntimeError, match="RAW"):
+        run_batch(size=1, model="Standard 2")
+    mock_batch.side_effect = RuntimeError("Topaz submission could not be confirmed.")
+    with pytest.raises(RuntimeError, match="No process ID confirmed"):
+        run_batch(size=1, model="Recover 3")
+
+
 def test_cost_drift_stops_before_next_submission(mock_batch):
     image._poll.return_value = {"credits": 2}
     with pytest.raises(RuntimeError, match="higher costs"):

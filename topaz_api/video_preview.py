@@ -168,8 +168,9 @@ async def preview(request):
             if rotated or body["output"]["audioTransfer"] == "None":
                 report += "\nQuote uses the original MP4 size. Run with estimate_only for the prepared upload size."
     except TopazHTTPError as exc:
-        return web.json_response({"error": f"Topaz declined the estimate (HTTP {exc.status}). Check the key and settings."},
-                                 status=502)
+        # Unknown codes carry the raw response, which stays on the host.
+        error = exc.advice or f"Topaz declined the estimate (HTTP {exc.status}). Check the settings."
+        return web.json_response({"error": error}, status=502)
     except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError):
         return web.json_response({"error": "Could not get a Topaz estimate. Try again."}, status=502)
     return web.json_response({"report": report})

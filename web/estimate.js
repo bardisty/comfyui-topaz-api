@@ -1,4 +1,4 @@
-import { addPanelWidget, panelBody } from "./node_panel.js";
+import { addPanelWidget, panelBody, setControl, undoStep } from "./node_panel.js";
 
 // Estimate locally from the graph. Never queue a job or query Topaz for a price.
 const { app } = window.comfyAPI.app;
@@ -169,6 +169,29 @@ export function estimate(node, source, config, model = value(node, "model")) {
   return { title, detail, warn };
 }
 
+// Each image rounds up to a whole credit. A 1 MP image at 2× or 4× usually lands
+// just over a step, so trimming up to 5% per side can save a credit.
+export function cheaperSize(node, source, config) {
+  if (["model", "scale", "output_width", "output_height"].some(name => connected(node, name))) return null;
+  const rate = config.topaz_rates[value(node, "model")];
+  const target = outputSize(node, source, config);
+  const byHeight = !!value(node, "output_height", 0);
+  if (!positive(rate) || !target || !positive(source?.w) || !positive(source?.h)
+      || (byHeight && value(node, "output_width", 0))
+      || Math.max(target.w, target.h) > config.topaz_max_side || target.w * target.h > config.topaz_max_pixels) return null;
+  const each = Math.ceil(target.w * target.h / (rate * 1e6)) - 1;
+  if (each < 1) return null;
+  const limit = each * rate * 1e6;
+  const [side, start, across, along] = byHeight ? ["output_height", target.h, source.w, source.h]
+    : ["output_width", target.w, source.h, source.w];
+  let size = Math.min(start, Math.ceil(Math.sqrt(limit * along / across)));
+  const other = () => Math.max(1, Math.round(size * across / along));
+  while (size * other() > limit) size--;
+  if (size < start * 0.95 || size < along) return null;
+  const [w, h] = byHeight ? [other(), size] : [size, other()];
+  return { side, size, w, h, each };
+}
+
 // DOM lifecycle covers graph switches, deletion and undo. Sampling just the visible
 // widget also catches edits several nodes upstream without wrapping their callbacks.
 class CreditEstimate extends HTMLElement {
@@ -191,9 +214,18 @@ class CreditEstimate extends HTMLElement {
     this.heading = document.createElement("strong");
     this.detail = document.createElement("span");
     this.summary.append(this.heading, this.detail);
+    this.saving = document.createElement("button");
+    this.saving.type = "button";
+    this.saving.hidden = true;
+    this.saving.onclick = () => {
+      const { side, size } = this.cheaper;
+      undoStep(node, () => setControl(node, side, size));
+      this.refresh();
+    };
     this.manual = document.createElement("div");
     this.manual.className = "source-inputs";
     this.manual.hidden = true;
+    this.labels = [];
     this.fields = manualLabels.map(name => {
       const field = document.createElement("input");
       field.type = "number";
@@ -205,9 +237,10 @@ class CreditEstimate extends HTMLElement {
       field.addEventListener("input", () => this.refresh());
       label.append(field);
       this.manual.append(label);
+      this.labels.push(label);
       return field;
     });
-    this.body.append(this.summary, this.manual);
+    this.body.append(this.summary, this.saving, this.manual);
   }
 
   refresh() {
@@ -223,11 +256,14 @@ class CreditEstimate extends HTMLElement {
     if (result.needsSource && loading) {
       result = { title: "Reading image size…", detail: "Waiting for Load Image", unavailable: true };
     }
-    const manual = linked && !!result.needsSource;
+    // With both output sizes set, only the batch size of an unknown source affects the price.
+    const batchOnly = linked && !source && !loading && !result.needsSource && !result.unavailable;
+    const manual = batchOnly || (linked && !!result.needsSource);
     // Reset a manual quote on rewiring or changes to the source's size controls.
-    const settings = manual ? upstream?.widgets?.filter((w) => /^(width|height|output_width|output_height|batch_size|scale|scale_by|image)$/.test(w.name))
-      .map((w) => w.value).filter((v) => typeof v === "number" || typeof v === "string") : null;
-    const sourceId = JSON.stringify([upstream?.id, linked, settings]);
+    // This node's own sizes don't change its input, so they keep the entries.
+    const settings = source ? null : upstream?.widgets?.filter((w) => /^(width|height|output_width|output_height|batch_size|scale|scale_by|image)$/.test(w.name))
+      .map((w) => w.value).filter((v) => typeof v === "number" || typeof v === "string");
+    const sourceId = JSON.stringify([upstream?.id, linked, !source, settings]);
     if (sourceId !== this.upstreamId) {
       this.upstreamId = sourceId;
       for (const field of this.fields) field.value = "";
@@ -236,6 +272,7 @@ class CreditEstimate extends HTMLElement {
     if (manual) {
       const [w, h, batch] = this.fields.map((f) => f.valueAsNumber);
       const invalid = manualLabels.filter((_, i) => {
+        if (batchOnly && i < 2) return false;
         const f = this.fields[i];
         const bad = !!f.validity?.badInput || (!!f.value && !positive(f.valueAsNumber));
         if (f.getAttribute("aria-invalid") !== String(bad)) f.setAttribute("aria-invalid", String(bad));
@@ -243,23 +280,38 @@ class CreditEstimate extends HTMLElement {
       });
       if (invalid.length) {
         result = { title: "Use whole numbers ≥ 1", detail: "Check " + invalid.join(", ") + ".", warn: true };
-      } else if (positive(w) && positive(h)) {
+      } else if (positive(w) && positive(h) || batchOnly && positive(batch)) {
         source = { w, h, batch };
         result = estimate(this.node, source, pricing);
-      } else {
+      } else if (!batchOnly) {
         result.detail = "Enter the input size. Batch size is optional.";
       }
     }
+    this.manual.hidden = !manual;
+    for (const label of this.labels.slice(0, 2)) label.hidden = batchOnly;
     this.quotedSource = source;
-    this.manualQuote = manual && positive(source?.w) && positive(source?.h);
+    this.manualQuote = manual && !!source;
+    this.offerSaving();
     const { title, detail, warn } = result;
-    const heading = manual ? "Manual  " + title : title;
+    const heading = manual && !(batchOnly && !source) ? "Manual  " + title : title;
     if (this.heading.textContent === heading && this.detail.textContent === detail) return;
     this.heading.textContent = heading;
     this.summary.className = warn ? "estimate-summary warning" : "estimate-summary";
     this.detail.textContent = detail;
-    this.manual.hidden = !manual;
     this.title = heading + "\n" + detail;
+  }
+
+  offerSaving() {
+    const offer = this.cheaper = cheaperSize(this.node, this.quotedSource, pricing);
+    this.saving.hidden = !offer;
+    if (!offer) return;
+    const { side, size, w, h, each } = offer;
+    const batch = positive(this.quotedSource.batch) ? this.quotedSource.batch : null;
+    const total = each * (batch ?? 1);
+    const label = `Use ${w} × ${h} for ${total} ${total === 1 ? "credit" : "credits"}${batch ? "" : " / image"}`;
+    if (this.saving.textContent === label) return;
+    this.saving.textContent = label;
+    this.saving.title = `Sets ${side} to ${size}, which overrides scale. Set it back to 0 to use scale again.`;
   }
 }
 
@@ -274,7 +326,7 @@ app.registerExtension({
     const box = document.createElement("topaz-credit-estimate");
     box.init(node);
     const widget = addPanelWidget(node, "credit_estimate", "topaz_credit_estimate", box, box.body, {
-      min: 58, max: 188, margin: 4, minWidth: 260,
+      min: 58, max: 240, margin: 4, minWidth: 260,
     });
     // The model guide compares the same dimensions, including manual entries.
     widget.modelCosts = () => {

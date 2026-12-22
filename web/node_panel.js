@@ -129,3 +129,26 @@ export function renderLines(container, text) {
     return row;
   }));
 }
+
+export function setControl(node, name, value) {
+  const { app } = window.comfyAPI.app;
+  const control = node.widgets?.find(w => w.name === name);
+  const previous = control.value;
+  control.value = value;
+  control.callback?.(value, app.canvas, node, app.canvas?.graph_mouse, {});
+  node.onWidgetChanged?.(name, value, previous, control);
+}
+
+// Keep several edits in one undo step on both canvases.
+export function undoStep(node, edit) {
+  const graph = node.graph;
+  graph?.beforeChange?.();
+  graph?.canvasAction?.(canvas => canvas.emitBeforeChange?.());
+  try {
+    return edit();
+  } finally {
+    graph?.afterChange?.();
+    graph?.canvasAction?.(canvas => canvas.emitAfterChange?.());
+    node.setDirtyCanvas?.(true, true);
+  }
+}

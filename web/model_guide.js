@@ -1,4 +1,5 @@
 import { titleMark } from "./branding.js";
+import { setControl, undoStep } from "./node_panel.js";
 import { PresetError, PresetLibrary } from "./presets.js";
 import { downloadPreset, editPreset, settingsText } from "./preset_editor.js";
 
@@ -52,23 +53,12 @@ export function selection(node, choice) {
   return Object.keys(changes).length ? { changes } : {};
 }
 
-function setControl(node, name, value) {
-  const control = widget(node, name);
-  const previous = control.value;
-  control.value = value;
-  control.callback?.(value, app.canvas, node, app.canvas?.graph_mouse, {});
-  node.onWidgetChanged?.(name, value, previous, control);
-}
-
 function apply(node, changes) {
   // Dynamic combos build their children when the model changes. Resolve the
   // new controls after that callback, keeping the whole edit in one undo step.
-  const graph = node.graph;
   const previous = node.widgets.filter(w => w.name === "model" || w.name?.startsWith("model."))
     .map(w => [w.name, w.value]);
-  graph?.beforeChange?.();
-  graph?.canvasAction?.(canvas => canvas.emitBeforeChange?.());
-  try {
+  return undoStep(node, () => {
     if (changes.model) setControl(node, "model", changes.model);
     const rest = Object.entries(changes).filter(([name]) => name !== "model");
     if (rest.some(([name]) => !widget(node, name))) {
@@ -79,11 +69,7 @@ function apply(node, changes) {
     }
     for (const [name, value] of rest) setControl(node, name, value);
     return true;
-  } finally {
-    graph?.afterChange?.();
-    graph?.canvasAction?.(canvas => canvas.emitAfterChange?.());
-    node.setDirtyCanvas?.(true, true);
-  }
+  });
 }
 
 function presetTip(settings) {

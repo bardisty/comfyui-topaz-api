@@ -1,4 +1,4 @@
-import { addPanelWidget, panelBody } from "./node_panel.js";
+import { addPanelWidget, panelBody, setControl, undoStep } from "./node_panel.js";
 
 // Estimate locally from the graph. Never queue a job or query Topaz for a price.
 const { app } = window.comfyAPI.app;
@@ -169,6 +169,29 @@ export function estimate(node, source, config, model = value(node, "model")) {
   return { title, detail, warn };
 }
 
+// Each image rounds up to a whole credit. A 1 MP image at 2× or 4× usually lands
+// just over a step, so trimming up to 5% per side can save a credit.
+export function cheaperSize(node, source, config) {
+  if (["model", "scale", "output_width", "output_height"].some(name => connected(node, name))) return null;
+  const rate = config.topaz_rates[value(node, "model")];
+  const target = outputSize(node, source, config);
+  const byHeight = !!value(node, "output_height", 0);
+  if (!positive(rate) || !target || !positive(source?.w) || !positive(source?.h)
+      || (byHeight && value(node, "output_width", 0))
+      || Math.max(target.w, target.h) > config.topaz_max_side || target.w * target.h > config.topaz_max_pixels) return null;
+  const each = Math.ceil(target.w * target.h / (rate * 1e6)) - 1;
+  if (each < 1) return null;
+  const limit = each * rate * 1e6;
+  const [side, start, across, along] = byHeight ? ["output_height", target.h, source.w, source.h]
+    : ["output_width", target.w, source.h, source.w];
+  let size = Math.min(start, Math.ceil(Math.sqrt(limit * along / across)));
+  const other = () => Math.max(1, Math.round(size * across / along));
+  while (size * other() > limit) size--;
+  if (size < start * 0.95 || size < along) return null;
+  const [w, h] = byHeight ? [other(), size] : [size, other()];
+  return { side, size, w, h, each };
+}
+
 // DOM lifecycle covers graph switches, deletion and undo. Sampling just the visible
 // widget also catches edits several nodes upstream without wrapping their callbacks.
 class CreditEstimate extends HTMLElement {
@@ -191,6 +214,14 @@ class CreditEstimate extends HTMLElement {
     this.heading = document.createElement("strong");
     this.detail = document.createElement("span");
     this.summary.append(this.heading, this.detail);
+    this.saving = document.createElement("button");
+    this.saving.type = "button";
+    this.saving.hidden = true;
+    this.saving.onclick = () => {
+      const { side, size } = this.cheaper;
+      undoStep(node, () => setControl(node, side, size));
+      this.refresh();
+    };
     this.manual = document.createElement("div");
     this.manual.className = "source-inputs";
     this.manual.hidden = true;
@@ -209,7 +240,7 @@ class CreditEstimate extends HTMLElement {
       this.labels.push(label);
       return field;
     });
-    this.body.append(this.summary, this.manual);
+    this.body.append(this.summary, this.saving, this.manual);
   }
 
   refresh() {
@@ -260,6 +291,7 @@ class CreditEstimate extends HTMLElement {
     for (const label of this.labels.slice(0, 2)) label.hidden = batchOnly;
     this.quotedSource = source;
     this.manualQuote = manual && !!source;
+    this.offerSaving();
     const { title, detail, warn } = result;
     const heading = manual && !(batchOnly && !source) ? "Manual  " + title : title;
     if (this.heading.textContent === heading && this.detail.textContent === detail) return;
@@ -267,6 +299,19 @@ class CreditEstimate extends HTMLElement {
     this.summary.className = warn ? "estimate-summary warning" : "estimate-summary";
     this.detail.textContent = detail;
     this.title = heading + "\n" + detail;
+  }
+
+  offerSaving() {
+    const offer = this.cheaper = cheaperSize(this.node, this.quotedSource, pricing);
+    this.saving.hidden = !offer;
+    if (!offer) return;
+    const { side, size, w, h, each } = offer;
+    const batch = positive(this.quotedSource.batch) ? this.quotedSource.batch : null;
+    const total = each * (batch ?? 1);
+    const label = `Use ${w} × ${h} for ${total} ${total === 1 ? "credit" : "credits"}${batch ? "" : " / image"}`;
+    if (this.saving.textContent === label) return;
+    this.saving.textContent = label;
+    this.saving.title = `Sets ${side} to ${size}, which overrides scale. Set it back to 0 to use scale again.`;
   }
 }
 
@@ -281,7 +326,7 @@ app.registerExtension({
     const box = document.createElement("topaz-credit-estimate");
     box.init(node);
     const widget = addPanelWidget(node, "credit_estimate", "topaz_credit_estimate", box, box.body, {
-      min: 58, max: 188, margin: 4, minWidth: 260,
+      min: 58, max: 240, margin: 4, minWidth: 260,
     });
     // The model guide compares the same dimensions, including manual entries.
     widget.modelCosts = () => {

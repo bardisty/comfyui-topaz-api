@@ -205,6 +205,7 @@ Use **Test clip** to check a difficult shot before paying for the whole video. P
 1. Open the [test render workflow](example_workflows/video-test-render.json) and choose a video at least five seconds long. Check that `render_range` is **Test clip** and `estimate_only` is **on**. If either control is missing, update the pack first.
 2. Run the workflow. The example starts at **2 seconds** and takes **3 seconds** of footage. ComfyUI prepares that section locally and asks Topaz for a quote. **Estimate credits** is disabled because the clip needs to be encoded first.
 3. For a paid test, set `max_credits`, turn **`estimate_only` off** and run again. Preview the result on the node or look for `topaz_test_00001_.mp4` in the video output folder.
+   To compare models, set `filename_prefix` to `video/%model%`. The files are then named `Proteus_test_00001_.mp4`, `Iris-Medium-Quality-faces_test_00001_.mp4` and so on.
 4. **Turn `estimate_only` back on before switching to Full video.** Get a new quote and check your limit. The full render is a separate job. The node warns you if you switch back with `estimate_only` off.
 
 <img src="docs/images/video-test-render.png" width="430" alt="Test clip starts at 2 seconds and lasts 3 seconds. Video info shows 192 source frames and 72 expected frames at 24 fps. Estimate only is on.">
@@ -439,7 +440,7 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 | `encoder` | H.265 10-bit (default), H.265 8-bit, H.264, and AV1 10-bit produce MP4 files. ProRes 422 HQ produces a MOV. |
 | `audio` | [Copy, convert or remove audio](#video-audio). Choose **Remove** to strip audio before upload. |
 | `compression` | Low, Mid, or High for MP4 output. Low gives the largest file and best quality. This is separate from the Precision slider that repairs compression artifacts. |
-| `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. Add `%year%`, `%month%`, `%day%`, `%width%` or `%height%` to fill in the date or output size. Video Upscale checks the path before it asks for a paid render. |
+| `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. Add `%model%` to name files after the model, so `video/%model%` saves `video/Proteus_00001_.mp4`. `%year%`, `%month%`, `%day%`, `%width%` and `%height%` fill in the date and output size. Video Upscale checks the path before it asks for a paid render. |
 | `render_range` | **Full video** (default) processes the connected input. **Test clip** shows `start_seconds` and `duration_seconds` and adds `_test` to the filename prefix. |
 | `upload_crf` | Advanced. H.264 quality for test clips, rotated, trimmed or cropped sources, generated videos and other conversions to MP4. Lower values preserve more detail. The default is 10. Audio removal alone does not re-encode the video track. |
 | `render_version` | Advanced. Leave at **0** to [reuse matching jobs](#duplicate-job-protection). Choose an unused number for another paid render. |

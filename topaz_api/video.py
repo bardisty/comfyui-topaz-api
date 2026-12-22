@@ -371,6 +371,12 @@ def check_prefix(prefix):
         raise ValueError("filename_prefix must stay inside ComfyUI's output folder, such as video/topaz.")
 
 
+def fill_prefix(prefix, model):
+    """Add the model to a file name. ComfyUI fills in the date and size itself."""
+    name = re.sub(r"[^A-Za-z0-9.]+", "-", model or "").strip("-.") or "topaz"
+    return prefix.replace("%model%", name)
+
+
 def limit_warning(cost, max_credits):
     if cost is None:
         return "Topaz did not return a valid credit estimate."
@@ -451,7 +457,7 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, started, pla
         delivered = video_jobs.media_info(path)
         width, height, container = delivered["width"], delivered["height"], delivered["container"]
         full_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(
-            filename_prefix, folder_paths.get_output_directory(), width, height)
+            fill_prefix(filename_prefix, plan["model"]), folder_paths.get_output_directory(), width, height)
         filename = f"{name}_{counter:05d}_.{container}"
         final = os.path.join(full_dir, filename)
         shutil.move(path, final)
@@ -577,7 +583,7 @@ class TopazVideoUpscale(io.ComfyNode):
                                tooltip="dynamicCompressionLevel for H265/H264/AV1. Low = largest file, best quality."),
                 io.String.Input("filename_prefix", default="video/topaz",
                                 tooltip="Path under ComfyUI's output folder; a counter and the extension are added. "
-                                        "Accepts %year%, %month%, %day%, %width% and %height%."),
+                                        "Accepts %model%, %year%, %month%, %day%, %width% and %height%."),
                 io.Int.Input("upload_crf", default=10, min=0, max=30, advanced=True,
                              tooltip="H.264 quality when encoding test clips, rotated or edited videos, or non-MP4 inputs "
                                      "(lower is better; 10 is visually lossless)."),
@@ -843,7 +849,7 @@ class TopazRetrieveVideo(io.ComfyNode):
                                 "or ComfyUI log, or select a recent request from this browser."),
                 io.String.Input("filename_prefix", default="video/topaz",
                                 tooltip="Path under ComfyUI's output folder. A counter and extension are added. "
-                                        "Accepts %year%, %month%, %day%, %width% and %height%."),
+                                        "Accepts %model%, %year%, %month%, %day%, %width% and %height%."),
             ],
             outputs=[io.Video.Output(display_name="video"), io.String.Output(display_name="report"), metadata.socket()],
             is_output_node=True,

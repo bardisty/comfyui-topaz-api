@@ -10,6 +10,8 @@ import aiohttp
 import comfy.model_management
 import folder_paths
 
+from . import live
+
 KEY_ENV = "TOPAZ_API_KEY"
 KEY_FILE = "topaz_api_key.txt"
 JOB_SLOTS = {"image": 4, "video": 2}
@@ -123,6 +125,7 @@ async def job_slot(kind, check):
             with _lock:
                 if queue.index(ticket) < JOB_SLOTS[kind]:
                     break
+            live.step("Waiting for other Topaz jobs to finish", waiting=True)
             await asyncio.sleep(0.2)
         yield
     finally:

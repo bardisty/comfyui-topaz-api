@@ -12,11 +12,14 @@ import aiohttp
 import comfy.model_management
 import comfy.utils
 
-from . import video_audio, video_clips
+from . import live, video_audio, video_clips
 from .client import TopazHTTPError, _https, _interrupted, _interruptible, _json
 
 POLL_SECONDS = 10
 TIMEOUT_SECONDS = 3 * 3600
+_STEPS = {"accepted": "Waiting for Topaz to receive the video", "queued": "Queued at Topaz",
+          "initializing": "Starting at Topaz", "preprocessing": "Preparing the video at Topaz",
+          "processing": "Processing at Topaz", "postprocessing": "Finishing at Topaz"}
 _cancellations = WeakValueDictionary()
 _lock = threading.Lock()
 
@@ -36,29 +39,10 @@ def request_id(value):
 
 
 def announce(rid, width, height, *, reused=False):
-    # Parked prompts can share a server. Never broadcast an ID or use another prompt's client_id.
-    try:
-        from comfy_execution.utils import get_executing_context
-        from server import PromptServer
-        context = get_executing_context()
-        if context is None:
-            return
-        server = PromptServer.instance
-        running, _ = server.prompt_queue.get_current_queue_volatile()
-        for _, prompt_id, _, extra, *_ in running:
-            if prompt_id == context.prompt_id and extra.get("client_id"):
-                event = {"prompt_id": prompt_id, "node_id": context.node_id, "request_id": rid,
-                         "width": width, "height": height}
-                if reused:
-                    event["reused"] = True
-                workflow = (extra.get("extra_pnginfo") or {}).get("workflow") or {}
-                if isinstance(workflow, dict) and isinstance(workflow.get("id"), str):
-                    event["workflow_id"] = workflow["id"]
-                server.send_sync("topaz-video-request", event, extra["client_id"])
-                return
-    except Exception:
-        # Headless clients and disconnected browsers can still recover from the log.
-        logging.debug("Could not show Topaz request %s in the browser.", rid)
+    event = {"request_id": rid, "width": width, "height": height}
+    if reused:
+        event["reused"] = True
+    live.send("topaz-video-request", event)
 
 
 class _Unavailable(RuntimeError):
@@ -98,12 +82,14 @@ async def _poll(session, api, rid, recovering, entry=None):
         if state == "complete":
             progress.update_absolute(100)
             return status
-        if state not in ("accepted", "queued", "initializing", "preprocessing", "processing", "postprocessing"):
+        if state not in _STEPS:
             raise RuntimeError("Unrecognized video status.")
         if state != last:
             logging.info("Topaz request %s: %s", rid, state)
             last = state
         percent = status.get("progress")
+        # Some models report 0 until they finish, which would look stuck.
+        live.step(_STEPS[state], percent or None if state == "processing" else None)
         if isinstance(percent, (int, float)):
             progress.update_absolute(int(max(0, min(99, percent))))
         await asyncio.sleep(POLL_SECONDS)
@@ -124,10 +110,17 @@ async def _fetch(storage, url, path):
             if response.status != 200:
                 raise RuntimeError("Unexpected storage response.")
             # Each retry starts at byte zero. Only a complete transfer can reach the output folder.
+            total = response.content_length
+            progress = comfy.utils.ProgressBar(100)
             with open(path, "wb") as f:
+                live.step("Downloading the result", 0 if total else None)
                 async for chunk in response.content.iter_chunked(1 << 20):
                     f.write(chunk)
-                if not f.tell() or (response.content_length is not None and f.tell() != response.content_length):
+                    if total:
+                        percent = min(99, f.tell() * 100 // total)
+                        progress.update_absolute(percent)
+                        live.step("Downloading the result", percent)
+                if not f.tell() or (total is not None and f.tell() != total):
                     raise aiohttp.ClientPayloadError()
             return
     raise RuntimeError("Too many storage redirects.")

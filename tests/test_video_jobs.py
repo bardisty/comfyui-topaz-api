@@ -206,7 +206,7 @@ def test_save_failure_keeps_recovery_id(monkeypatch, tmp_path):
 
 
 def test_request_is_announced_only_to_the_prompt_owner(monkeypatch):
-    context = SimpleNamespace(node_id="37", prompt_id="one")
+    context = SimpleNamespace(node_id="37", prompt_id="one", list_index=0)
     extra = {"client_id": "owner", "extra_pnginfo": {"workflow": {"id": "active", "private": SIGNED}}}
     running = [(1, "two", {}, {"client_id": "wrong"}), (2, "one", {}, extra)]
     server = MagicMock(client_id="wrong")
@@ -219,3 +219,64 @@ def test_request_is_announced_only_to_the_prompt_owner(monkeypatch):
     server.send_sync.assert_called_once_with("topaz-video-request", {
         "prompt_id": "one", "node_id": "37", "request_id": RID, "width": 1920, "height": 1080, "workflow_id": "active",
     }, "owner")
+    assert SIGNED not in str(server.send_sync.call_args)
+
+
+
+def test_steps_go_only_to_the_prompt_owner_and_name_the_list_item(monkeypatch):
+    context = SimpleNamespace(node_id="4:2", prompt_id="one", list_index=3)
+    server = MagicMock()
+    server.prompt_queue.get_current_queue_volatile.return_value = ([(1, "one", {}, {"client_id": "owner"})], [])
+    monkeypatch.setitem(sys.modules, "server", SimpleNamespace(PromptServer=SimpleNamespace(instance=server)))
+    monkeypatch.setitem(sys.modules, "comfy_execution.utils", SimpleNamespace(get_executing_context=lambda: context))
+
+    @jobs.live.tracked
+    async def execute(fail):
+        jobs.live.label("Image 2 of 5. ")
+        await asyncio.to_thread(jobs.live.step, "Uploading", 250.5)
+        jobs.live.step("Uploading", 99)
+        if fail:
+            raise RuntimeError("stop")
+
+    jobs.live.step("Ignored outside a run")
+    asyncio.run(execute(False))
+    with pytest.raises(RuntimeError, match="stop"):
+        asyncio.run(execute(True))
+    where = {"prompt_id": "one", "node_id": "4:2", "item": 3}
+    once = [("topaz-step", dict(where, text="Image 2 of 5. Uploading", percent=99, waiting=False), "owner"),
+            ("topaz-step", dict(where, text=""), "owner")]
+    assert [call.args for call in server.send_sync.call_args_list] == once * 2
+
+
+@pytest.fixture
+def steps(monkeypatch):
+    seen = []
+    monkeypatch.setattr(jobs.live, "send", lambda event, data: seen.append((data["text"], data.get("percent")))
+                        if event == "topaz-step" else None)
+    return seen
+
+
+def test_retrieval_reports_each_step_once_and_download_progress(monkeypatch, steps, tmp_path):
+    replies = [{"status": "queued", "progress": 0}, {"status": "queued", "progress": 0}, {"status": "processing", "progress": 12.7},
+               {"status": "processing", "progress": 12.9}, {"status": "postprocessing", "progress": 100}, DONE]
+    monkeypatch.setattr(jobs, "_json", AsyncMock(side_effect=replies))
+    monkeypatch.setattr(jobs, "_https", lambda url, what: url)
+
+    async def run():
+        async def clip(request):
+            return web.Response(body=b"x" * (3 << 20))
+
+        app = web.Application()
+        app.router.add_get("/clip", clip)
+        async with TestServer(app) as server:
+            fetch = jobs._download
+            monkeypatch.setattr(jobs, "_download", lambda download, path: fetch({"url": str(server.make_url("/clip"))}, path))
+            await video.TopazRetrieveVideo.execute(RID)
+
+    asyncio.run(run())
+    assert steps[:5] == [("Queued at Topaz", None), ("Processing at Topaz", 12), ("Finishing at Topaz", None),
+                         ("Downloading the result", 0), steps[4]]
+    downloads = [percent for text, percent in steps if text == "Downloading the result"]
+    assert downloads == sorted(set(downloads)) and downloads[-1] == 99 and len(downloads) > 2
+    assert steps[-1] == ("", None)
+    assert not any(RID in text or "storage" in text or "clip" in text for text, _ in steps)

@@ -48,6 +48,9 @@ const styles = `
     .topaz-node-panel .estimate-button:enabled:not([aria-disabled=true]):hover { opacity:.88 }
   }
   .topaz-node-panel .quote-text,.topaz-node-panel .report-text { white-space:pre-wrap }
+  .topaz-node-panel .steps { display:grid; gap:4px; font-weight:600 }
+  .topaz-node-panel .steps > div { display:flex; justify-content:space-between; gap:12px }
+  .topaz-node-panel .step-time { flex:none; white-space:pre; font-weight:400; opacity:.84 }
   .topaz-node-panel .quote-text .headline { font-size:14px; font-weight:600 }
   .topaz-node-panel .report-text { font:12px/18px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace }
   .topaz-node-panel .report-text button { margin-top:8px; font:600 13px/18px system-ui }

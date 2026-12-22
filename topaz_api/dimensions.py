@@ -18,6 +18,25 @@ def size_inputs(max_side, *, video=False):
     ]
 
 
+def long_edge_input(max_side):
+    # Keep this after the other inputs, because saved workflows store widget values by position.
+    return io.Int.Input("output_long_edge", display_name="output_long_edge (0 = off)", optional=True,
+                        default=0, min=0, max=max_side, step=1,
+                        tooltip="Target the longer side in pixels and keep proportions. One value suits portrait and "
+                                "landscape images. Overrides scale. Leave output_width and output_height at 0.")
+
+
+def long_edge_target(src_w, src_h, output_width, output_height, long_edge):
+    """Turn the longer side into the matching width or height target."""
+    if type(long_edge) is not int or long_edge < 0:
+        raise OutputSizeError("output_long_edge must be a whole number of pixels or 0 to turn it off.")
+    if not long_edge:
+        return output_width, output_height
+    if output_width or output_height:
+        raise OutputSizeError("Set output_long_edge, or output_width and output_height, but not both.")
+    return (long_edge, 0) if src_w >= src_h else (0, long_edge)
+
+
 def check_range(max_side, *sides):
     """ComfyUI skips its own range check for inputs a node validates itself. Connected values are None."""
     for value in sides:

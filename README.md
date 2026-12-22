@@ -141,7 +141,7 @@ To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disa
 3. Connect `image` to **Save Image** or **Preview Image**. Turn **`estimate_only` on** and run the workflow to check the full batch cost on the node. No image is saved during this step.
 4. For a paid upscale, turn **`estimate_only` off** and run again. The Topaz node returns images in input order. **Save Image** keeps a copy.
 
-Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension. For a specific size in pixels, set [custom output dimensions](#custom-output-dimensions).
+Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension. For a specific size in pixels, set [custom output dimensions](#custom-output-dimensions) or one longest edge for a mix of portrait and landscape images.
 
 **While it runs**, the node shows the current step and how long it has taken, such as `Image 3 of 8. Processing at Topaz`. A list shows one line for each running item.
 
@@ -293,6 +293,8 @@ On **Image Upscale** and **Video Upscale**, setting either `output_width` or `ou
 | 1920 | 0 | 1920 × 1080, preserving proportions |
 | 0 | 1440 | 2560 × 1440, preserving proportions |
 | 2048 | 1152 | Requests 2048 × 1152 directly |
+
+**Images of different shapes:** on **Image Upscale**, set `output_long_edge` instead. It targets the longer side, so **2048** makes a 16:9 photo 2048 × 1152 and a 9:16 photo 1152 × 2048. Setting `output_width` to 2048 would make the portrait photo 2048 × 3641, with about three times the pixels. Leave the other two sizes at **0** when you use it.
 
 **Images** use whole pixels. If you specify both sides with a different aspect ratio, [Topaz adds padding](https://developer.topazlabs.com/getting-started/request-parameters/image) to keep the whole image. Turn on **`crop_to_fill`** in the advanced controls to fill the frame by cropping the edges instead.
 

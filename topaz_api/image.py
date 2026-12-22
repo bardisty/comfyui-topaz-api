@@ -16,7 +16,7 @@ from comfy_api.latest import io
 
 from . import duplicates, history, live, metadata
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key, job_slot
-from .dimensions import check_range, custom_size, size_inputs
+from .dimensions import check_range, custom_size, long_edge_input, long_edge_target, size_inputs
 from .image_models import MODEL_GUIDE, MP_PER_CREDIT, history_settings, model_options, request_fields
 from .transparency import apply_alpha, fill_hidden, source_alpha
 
@@ -336,15 +336,18 @@ class TopazImageUpscale(io.ComfyNode):
                                  tooltip="On: calculate the full batch cost locally before job reuse. No key, upload "
                                          "or Topaz request. Returns report and metadata and skips the image output. "
                                          "Other nodes can still run and spend credits."),
+                long_edge_input(MAX_SIDE),
             ],
             outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report"), metadata.socket()],
         )
 
     @classmethod
-    def validate_inputs(cls, model=None, max_credits=None, output_width=0, output_height=0, estimate_only=False):
+    def validate_inputs(cls, model=None, max_credits=None, output_width=0, output_height=0, estimate_only=False,
+                        output_long_edge=0):
         """Fail when the workflow is queued, before any upstream node runs. Connected values are None.
         Raise instead of returning text, which ComfyUI would repeat for every input named here."""
-        check_range(MAX_SIDE, output_width, output_height)
+        check_range(MAX_SIDE, output_width, output_height, output_long_edge)
+        long_edge_target(1, 1, output_width, output_height, output_long_edge or 0)
         if max_credits is not None and max_credits < 0:
             raise ValueError("max_credits must be a nonnegative integer.")
         name = model and model.get("model")
@@ -359,10 +362,14 @@ class TopazImageUpscale(io.ComfyNode):
     @classmethod
     @live.tracked
     async def execute(cls, image, model, scale, max_credits=0, output_width=0, output_height=0,
-                      crop_to_fill=False, mask=None, render_version=0, estimate_only=False) -> io.NodeOutput:
+                      crop_to_fill=False, mask=None, render_version=0, estimate_only=False,
+                      output_long_edge=0) -> io.NodeOutput:
         started = time.monotonic()
         duplicates.check_version(render_version)
         name = model["model"]
+        chosen_size = output_width, output_height
+        output_width, output_height = long_edge_target(image.shape[2], image.shape[1], output_width, output_height,
+                                                       output_long_edge)
         width, height, estimate = plan_batch(image.shape, name, scale, max_credits, output_width, output_height,
                                              estimate_only=estimate_only)
         if type(crop_to_fill) is not bool:
@@ -387,7 +394,7 @@ class TopazImageUpscale(io.ComfyNode):
         import torch
 
         alpha = source_alpha(mask, batch, image)
-        chosen = history_settings(model, scale, output_width, output_height, crop_to_fill=crop)
+        chosen = history_settings(model, scale, *chosen_size, long_edge=output_long_edge, crop_to_fill=crop)
         key = api_key()
         snapshot = await duplicates.image_snapshot(key) if batch > 1 else None
         progress = comfy.utils.ProgressBar(batch * 100)

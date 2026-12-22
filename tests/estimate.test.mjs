@@ -326,6 +326,32 @@ test("newer samplers, image scaling and bypassed nodes keep the input size known
   assert.equal(dimensions(invert), null);
 });
 
+test("one long edge prices portrait and landscape images alike", () => {
+  const source = node("EmptyImage", { width: 1280, height: 720, batch_size: 1 });
+  const upscale = node("TopazAPIImageUpscale", {
+    model: "Bloom 2", scale: 6, output_width: 0, output_height: 0, output_long_edge: 2048 }, { image: source });
+  const edit = (key, value) => { upscale.widgets.find(w => w.name === key).value = value; };
+  const read = () => estimate(upscale, dimensions(source), pricing);
+  assert.deepEqual(dimensions(upscale), { w: 2048, h: 1152, batch: 1 });
+  assert.equal(read().title, "Est. 2 credits");
+  source.widgets[0].value = 720;
+  source.widgets[1].value = 1280;
+  assert.deepEqual(dimensions(upscale), { w: 1152, h: 2048, batch: 1 });
+  assert.equal(read().title, "Est. 2 credits");
+  assert.equal(estimate(upscale, null, pricing).needsSource, true);
+  edit("output_long_edge", 1920);
+  assert.deepEqual(cheaperSize(upscale, dimensions(source), pricing),
+    { side: "output_long_edge", size: 1885, w: 1060, h: 1885, each: 1 });
+  edit("output_width", 1000);
+  assert.match(read().detail, /not both/);
+  assert.equal(read().warn, true);
+  assert.equal(dimensions(upscale), null);
+  assert.equal(cheaperSize(upscale, { w: 720, h: 1280 }, pricing), null);
+  edit("output_width", 0);
+  upscale.inputs.push({ name: "output_long_edge", link: 3 });
+  assert.equal(read().unavailable, true);
+});
+
 test("the last run's input fills in an unknown source until it changes or is edited", () => {
   const app = window.comfyAPI.app.app;
   app.graph = { id: "workflow" };

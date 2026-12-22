@@ -253,7 +253,7 @@ def test_upgrade_keeps_old_entries_manual_and_clears_saved_matches_with_history(
     assert history.match(SCOPE, "video", token) is None
     quoted, saved, free, original = history.entries(SCOPE)
     assert not quoted["completed"] and saved["completed"] and free["completed"]
-    assert original["id"] == RID and original["completed"]
+    assert original["id"] == RID and original["completed"] and original["settings"] is None
     history.entries(SCOPE, [quoted["seq"], saved["seq"], free["seq"]])
     asyncio.run(history.record(KEY, "image", "new", fingerprint=token))
     match = history.match(SCOPE, "image", token)
@@ -265,6 +265,19 @@ def test_upgrade_keeps_old_entries_manual_and_clears_saved_matches_with_history(
     assert "fingerprint" not in latest and old == original
     assert history.entries(SCOPE, [latest["seq"]]) == [original]
     assert history.match(SCOPE, "image", token) is None
+
+
+def test_settings_are_returned_without_prompts_or_bulky_values(monkeypatch, _history_directory):
+    async def run():
+        async with app(monkeypatch) as (browser, calls):
+            for i, settings in enumerate([dict(noise=0.25, audio="Copy", crop_to_fill=True, prompt="private words"),
+                                          dict(prompt="private words"), dict(note="x" * 5000), dict(noise=float("nan")),
+                                          dict(nested={"prompt": "private words"}, fps=24), None]):
+                await history.record(KEY, "image", f"job{i}", "Bloom 2", settings=settings)
+            return [job["settings"] for job in reversed((await post(browser))["jobs"])]
+
+    assert asyncio.run(run()) == [dict(noise=0.25, audio="Copy", crop_to_fill=True), None, None, None, dict(fps=24), None]
+    assert b"private words" not in (_history_directory / "__topaz_api" / "history.sqlite3").read_bytes()
 
 
 def test_parallel_submissions_and_refreshes_keep_independent_entries():

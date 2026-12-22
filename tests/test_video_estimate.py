@@ -184,6 +184,28 @@ def test_listed_videos_accept_two_jobs_at_a_time(render):
     assert not client._slots["video"]
 
 
+def test_history_keeps_video_settings_as_named_on_the_node(render, _history_directory):
+    sliders = {ui: 0.0 for _, ui, *_ in video.PRECISION_FIELDS}
+    apollo = dict(interpolation="Apollo", fps=48.0, slowmo=2, remove_duplicates=False, duplicate_threshold=0.01)
+
+    def saved(**changes):
+        run(dict(render, **changes))
+        return history.entries(history.execution_scope("local-test-key"))[0]["settings"]
+
+    # The slider and the encoder's compression menu share a name on the node.
+    assert saved(model=dict(sliders, model="Proteus", parameters="Relative", noise=0.25, compression=-0.1),
+                 interpolation=apollo) == dict(
+        parameters="Relative", compression=-0.1, noise=0.25, resolution="2x source", interpolation="Apollo", fps=48.0,
+        slowmo=2, encoder="H265 10-bit", file_compression="Low", audio="Copy", upload_crf=10)
+    assert "noise" not in saved(model=dict(sliders, model="Proteus", parameters="Auto", noise=0.25))
+    assert saved(model=dict(model="Astra 2 (creative)", creativity=0.2, sharp=0.5, prompt="secret garden"),
+                 output_width=1920, encoder="ProRes 422 HQ (mov)", audio="Convert to AAC") == dict(
+        creativity=0.2, sharp=0.5, output_width=1920, encoder="ProRes 422 HQ (mov)", audio="Convert to AAC",
+        upload_crf=10, prompted=True)
+    assert "resolution" not in saved(model={"model": video.NO_UPSCALE}, interpolation=apollo)
+    assert b"secret garden" not in (_history_directory / "__topaz_api" / "history.sqlite3").read_bytes()
+
+
 def test_simultaneous_identical_video_runs_accept_only_one_job(render):
     async def run_both():
         return await asyncio.gather(*(video.TopazVideoUpscale.execute(**render) for _ in range(2)))

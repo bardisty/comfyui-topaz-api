@@ -295,6 +295,19 @@ def test_list_items_take_turns(mock_batch, monkeypatch):
     assert not client._slots["image"]
 
 
+def test_history_keeps_the_node_settings_but_only_notes_a_prompt(mock_batch, _history_directory):
+    def run(model, **options):
+        asyncio.run(image.TopazImageUpscale.execute(Batch(1), model, 2, **options))
+        return history.entries(history.owner("test-key", "default"))[0]["settings"]
+
+    assert run({"model": "Redefine", "prompt": " secret garden ", "texture": 4}, output_width=24) == dict(
+        creativity=3, seed=1, creativity_boost=True, detail_level=1, texture=4, output_width=24, prompted=True)
+    assert run({"model": "Standard 2", "sharpen": 0.1 + 0.2}, output_width=9, output_height=9, crop_to_fill=True) == dict(
+        sharpen=0.3, denoise=0.5, fix_compression=0.5, output_width=9, output_height=9, crop_to_fill=True)
+    assert run({"model": "Wonder 4"}) == dict(scale=2)
+    assert b"secret garden" not in (_history_directory / "__topaz_api" / "history.sqlite3").read_bytes()
+
+
 def test_batch_steps_name_the_image_and_end_with_the_run(monkeypatch, mock_batch):
     seen = []
     monkeypatch.setattr(live, "send", lambda event, data: seen.append((data["text"], data.get("percent"))))

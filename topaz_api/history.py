@@ -1,6 +1,7 @@
 """Local job metadata. History is never consulted to authorize a paid submission."""
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import sqlite3
@@ -114,7 +115,7 @@ def _database():
             created INTEGER NOT NULL, updated INTEGER NOT NULL, model TEXT, width INTEGER, height INTEGER,
             status TEXT NOT NULL, low INTEGER, high INTEGER, credits INTEGER, filename TEXT,
             delivered_width INTEGER, delivered_height INTEGER, expires INTEGER, fingerprint BLOB,
-            completed INTEGER NOT NULL DEFAULT 0,
+            completed INTEGER NOT NULL DEFAULT 0, settings TEXT,
             UNIQUE(owner, kind, id))""")
         db.execute("CREATE INDEX IF NOT EXISTS recent ON jobs(owner, seq)")
         db.execute("DELETE FROM jobs WHERE created < ?", (_now() - DAYS * 86400000,))
@@ -123,6 +124,8 @@ def _database():
         columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
         if "fingerprint" not in columns:
             db.execute("ALTER TABLE jobs ADD COLUMN fingerprint BLOB")
+        if "settings" not in columns:
+            db.execute("ALTER TABLE jobs ADD COLUMN settings TEXT")
         if "completed" not in columns:
             # Expiry can replace a successful status. A quote alone is not evidence of completion.
             db.execute("ALTER TABLE jobs ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
@@ -147,9 +150,9 @@ def entries(scope, remove=()):
         if remove:
             db.executemany("DELETE FROM jobs WHERE owner=? AND seq=?", [(scope, seq) for seq in remove])
         rows = db.execute("""SELECT seq, kind, id, created, updated, model, width, height, status, low, high,
-                             credits, filename, delivered_width, delivered_height, expires, completed
+                             credits, filename, delivered_width, delivered_height, expires, completed, settings
                              FROM jobs WHERE owner=? ORDER BY seq DESC LIMIT ?""", (scope, LIMIT))
-        return [dict(row) for row in rows]
+        return [dict(row, settings=json.loads(row["settings"]) if row["settings"] else None) for row in rows]
 
 
 def match(scope, kind, fingerprint):
@@ -191,6 +194,16 @@ def _bounds(estimate):
     return None, None
 
 
+def _settings_json(settings):
+    """Keep only short controls from the node. A prompt can be private and must never reach the file."""
+    values = {k: v for k, v in (settings or {}).items() if k != "prompt" and type(v) in (str, int, float, bool)}
+    try:
+        text = json.dumps(values, ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        return None
+    return text if values and len(text) <= 2000 else None
+
+
 def state(value):
     value = value.strip().lower() if isinstance(value, str) else ""
     value = _ALIASES.get(value, value)
@@ -204,13 +217,14 @@ class Job:
     id: str
     last: str = ""
 
-    def _insert(self, model, size, estimate, fingerprint):
+    def _insert(self, model, size, estimate, fingerprint, settings):
         now = _now()
         with _database() as db:
             db.execute("""INSERT OR IGNORE INTO jobs
-                (owner, kind, id, created, updated, model, width, height, status, low, high, fingerprint)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                       (self.scope, self.kind, self.id, now, now, model, *size, self.last, *_bounds(estimate), fingerprint))
+                (owner, kind, id, created, updated, model, width, height, status, low, high, fingerprint, settings)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       (self.scope, self.kind, self.id, now, now, model, *size, self.last, *_bounds(estimate), fingerprint,
+                        _settings_json(settings)))
             db.execute("""DELETE FROM jobs WHERE owner=? AND seq IN
                        (SELECT seq FROM jobs WHERE owner=? ORDER BY seq DESC LIMIT -1 OFFSET ?)""",
                        (self.scope, self.scope, LIMIT))
@@ -272,7 +286,7 @@ class Job:
         return await self.update(status, estimate=estimate, expires=expiry)
 
 
-async def record(key, kind, job_id, model=None, size=(None, None), estimate=None, *, new=True, fingerprint=None):
+async def record(key, kind, job_id, model=None, size=(None, None), estimate=None, *, new=True, fingerprint=None, settings=None):
     """Bookkeeping failures must never turn an accepted job into a failed workflow."""
     job = Job(b"", kind, job_id)
     if enabled():
@@ -282,7 +296,7 @@ async def record(key, kind, job_id, model=None, size=(None, None), estimate=None
                 job.scope = owner(key, profile)
                 if new:
                     job.last = "pending" if kind == "image" else "requested"
-                    await asyncio.to_thread(job._insert, model, size, estimate, fingerprint)
+                    await asyncio.to_thread(job._insert, model, size, estimate, fingerprint, settings)
         except Exception:
             logging.warning("Could not save Topaz job history. Keep the job ID for recovery.")
             job.scope = b""

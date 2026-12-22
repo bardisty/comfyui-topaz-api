@@ -2,6 +2,8 @@ import { titleMark } from "./branding.js";
 import { reviewCancellation } from "./video_cancel.js";
 import { UUID } from "./video_jobs.js";
 import { createUsage } from "./usage_panel.js";
+import { daysAgo, localDay } from "./credit_usage.js";
+import { settingsText } from "./preset_editor.js";
 
 const states = {
   requested: "Acceptance unconfirmed", accepted: "Awaiting upload", submitted: "Uploaded", pending: "Pending",
@@ -23,6 +25,8 @@ const pageSize = 30;
 const command = "TopazAPI.JobHistory";
 const usageCommand = "TopazAPI.CreditUsage";
 const date = ms => new Date(ms).toLocaleString();
+// Lets a search find "December 15" or "Monday" as well as the date in the row.
+const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: "full" });
 const size = (w, h) => w && h ? w + " × " + h : "Unknown";
 const estimate = job => job.low == null ? "Unknown" : job.low === job.high ? String(job.low) : job.low + "–" + job.high;
 const expired = job => job.expires != null && job.expires <= Date.now();
@@ -33,9 +37,21 @@ export function group(job) {
   return "active";
 }
 
-export function matches(job, text, kind, status) {
+function describe({ prompted, ...settings }) {
+  return settingsText({ settings }) + (prompted ? ", with a prompt" : "");
+}
+
+export function settingsList(job) {
+  const { prompted, ...settings } = job.settings;
+  return ["model: " + job.model, ...Object.entries(settings).map(([name, value]) => name + ": " + value),
+    ...(prompted ? ["prompt: used, not saved"] : [])].join("\n");
+}
+
+export function matches(job, text, kind, status, days) {
   if (kind && job.kind !== kind || status && group(job) !== status) return false;
+  if (days && localDay(new Date(job.created)) < daysAgo(Date.now(), Number(days) - 1)) return false;
   const haystack = [job.model, job.kind, job.id, job.filename, states[job.status],
+    date(job.created), longDate.format(job.created), job.settings ? describe(job.settings) : "",
     size(job.width, job.height), size(job.delivered_width, job.delivered_height)].join(" ").toLowerCase();
   const query = text.trim().toLowerCase().replace(/(\d)\s*[x×]\s*(?=\d)/g, "$1 × ");
   return query.split(/\s+/).every(word => haystack.includes(word));
@@ -115,14 +131,15 @@ function summary(job) {
 function details(job, panel) {
   const content = element("section");
   const identifier = element("div", "", "identifier");
-  identifier.append(element("code", job.id), button("Copy ID", async () => {
+  const copy = (label, name, text) => button(label, async () => {
     try {
-      await navigator.clipboard.writeText(job.id);
-      panel.say("ID copied.");
+      await navigator.clipboard.writeText(text);
+      panel.say(name + " copied.");
     } catch {
-      panel.say("Select the ID and copy it manually.");
+      panel.say("Select the text and copy it manually.");
     }
-  }));
+  });
+  identifier.append(element("code", job.id), copy("Copy ID", "ID", job.id));
   const facts = element("dl");
   function fact(name, value) {
     facts.append(element("dt", name), element("dd", value));
@@ -132,6 +149,7 @@ function details(job, panel) {
   if (job.delivered_width) fact("Delivered", size(job.delivered_width, job.delivered_height));
   fact("Estimated credits", estimate(job));
   if (job.credits != null) fact("Reported credits", job.credits);
+  if (job.settings) fact("Settings", describe(job.settings));
   if (job.filename) fact("Last saved as", job.filename);
   if (job.expires) fact(expired(job) ? "Download expired" : "Download expires", date(job.expires));
   const actions = element("div", "", "actions");
@@ -155,6 +173,7 @@ function details(job, panel) {
     pick.className = "pick";
     actions.append(pick);
   }
+  if (job.settings) actions.append(copy("Copy settings", "Settings", settingsList(job)));
   const remove = button("Remove…", () => panel.confirm([job.seq]));
   remove.className = "remove";
   actions.append(remove);
@@ -177,7 +196,7 @@ function showHistory(showUsage = false) {
   dialog.setAttribute("aria-labelledby", "topaz-history-title");
   dialog.innerHTML = markup;
   const find = selector => dialog.querySelector(selector);
-  const list = find(".jobs"), search = find("input"), kind = find(".kind"), status = find(".status");
+  const list = find(".jobs"), search = find("input"), kind = find(".kind"), status = find(".status"), days = find(".days");
   const controller = new AbortController();
   let jobs = [], limit = pageSize, busy = false;
   let retention, updateUsage;
@@ -256,7 +275,7 @@ function showHistory(showUsage = false) {
   function render() {
     const opened = new Set([...list.querySelectorAll("details[open]")].map(row => row.dataset.seq));
     const scroll = list.scrollTop;
-    const filtered = jobs.filter(job => matches(job, search.value, kind.value, status.value));
+    const filtered = jobs.filter(job => matches(job, search.value, kind.value, status.value, days.value));
     find(".count").textContent = filtered.length + " of " + jobs.length + (jobs.length === 1 ? " job" : " jobs");
     list.replaceChildren();
     if (!filtered.length) {
@@ -374,7 +393,7 @@ function showHistory(showUsage = false) {
     list.scrollTop = 0;
     render();
   }
-  kind.onchange = status.onchange = search.oninput = filter;
+  kind.onchange = status.onchange = days.onchange = search.oninput = filter;
   find(".switch").onclick = () => { showUsage = !showUsage; switchView(); };
   switchView();
   find(".close").onclick = () => dialog.close();
@@ -510,9 +529,12 @@ const markup = `
   <fieldset>
     <div class="history-view">
       <div class="filters">
-        <input type="search" placeholder="Search model, ID, size or filename" aria-label="Search jobs">
+        <input type="search" placeholder="Search model, settings, date or ID" aria-label="Search jobs">
         <span class="select-wrap">
           <select class="kind" aria-label="Media type"><option value="">All media</option><option value="image">Images</option><option value="video">Videos</option></select>
+        </span>
+        <span class="select-wrap">
+          <select class="days" aria-label="Submission dates"><option value="">All dates</option><option value="1">Today</option><option value="7">Last 7 days</option></select>
         </span>
         <span class="select-wrap">
           <select class="status" aria-label="Status"><option value="">All statuses</option><option value="active">In progress</option><option value="complete">Complete</option><option value="stopped">Stopped or expired</option></select>

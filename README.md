@@ -510,12 +510,13 @@ During upload, the progress bar tracks bytes sent and the node shows the part nu
 
 ## Job history
 
-Open **Help → Topaz API: Job history** in ComfyUI, even on an empty canvas. Search by model, ID, dimensions or video filename, or filter by media type and status. Expand a job to copy its ID and compare requested and delivered dimensions.
+Open **Help → Topaz API: Job history** in ComfyUI, even on an empty canvas. Search by model, setting, date, ID, dimensions or video filename, or filter by date, media type and status. Expand a job to see its settings, copy its ID and compare requested and delivered dimensions.
 
-<img src="docs/images/job-history.png" width="760" alt="Sample job history showing images and videos, with one completed video expanded to show its ID, dimensions, estimated credits and saved filename.">
+<img src="docs/images/job-history.png" width="760" alt="Sample job history showing images and videos, with one completed video expanded to show its ID, dimensions, estimated credits, settings and saved filename.">
 
 **Reload list** reads the last known status from the ComfyUI host. **Refresh status** checks one job with Topaz. Neither action queues a workflow. Image batches have one entry per image. Completed images show reported credits when available. [Video costs are estimates](https://developer.topazlabs.com/reference/video/get-request-status/get-video-request-status), even when the range narrows to one number.
 
+- **Settings** lists the choices you made on the node, such as sliders, scale, encoder and test range. **Copy settings** puts them on the clipboard. Precision sliders at 0 are left out. Prompts aren't saved, so the list only notes that you used one. Jobs from before this was added show no settings.
 - **Open Retrieve Image** opens a separate workflow for an existing job. Use **Select for batch** to [recover several images](#recovering-image-jobs) together. **Download PNG** saves a completed image directly to your browser's downloads.
 - **Open Retrieve Video** opens a separate workflow with the request ID filled in. Run it to wait for the job or save the file. For an interrupted upload, refresh the status first.
 - **Review cancellation…** shows the [estimated charge and refund](#canceling-a-video-job) before you decide.

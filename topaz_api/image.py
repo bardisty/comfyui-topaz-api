@@ -17,7 +17,7 @@ from comfy_api.latest import io
 from . import duplicates, history, live, metadata
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key, job_slot
 from .dimensions import custom_size, size_inputs
-from .image_models import MODEL_GUIDE, MP_PER_CREDIT, model_options, request_fields
+from .image_models import MODEL_GUIDE, MP_PER_CREDIT, history_settings, model_options, request_fields
 from .transparency import apply_alpha, fill_hidden, source_alpha
 
 API = "https://api.topazlabs.com/image/v1"
@@ -371,6 +371,7 @@ class TopazImageUpscale(io.ComfyNode):
         import torch
 
         alpha = source_alpha(mask, batch, image)
+        chosen = history_settings(model, scale, output_width, output_height, crop_to_fill=crop)
         key = api_key()
         snapshot = await duplicates.image_snapshot(key) if batch > 1 else None
         progress = comfy.utils.ProgressBar(batch * 100)
@@ -396,7 +397,7 @@ class TopazImageUpscale(io.ComfyNode):
                         ids.append(job.id)
                         logging.info("Topaz %s image %d/%d: %s%s", name, index + 1, batch, job.id, "" if new else " (reused)")
                         entry = await history.record(key, "image", job.id, name, (width, height), (each, each),
-                                                     new=new, fingerprint=token)
+                                                     new=new, fingerprint=token, settings=chosen)
                         if new:
                             if history.enabled() and not entry.scope:
                                 warnings.append(f"WARNING Could not save image {index + 1} to history. "

@@ -27,6 +27,23 @@ test("search combines words and filters across requested and received sizes, fil
   for (const status of ["failed", "expired", "canceled", "deleted"]) assert.equal(group({ status }), "stopped");
 });
 
+test("search finds jobs by setting and submission date, and the date filter counts whole days", t => {
+  const now = new Date(2026, 11, 22, 0, 30).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = (day, hour) => ({ ...video, created: new Date(2026, 11, day, hour).getTime(),
+    settings: { parameters: "Relative", noise: 0.25, file_compression: "Low", prompted: true } });
+  assert.ok(matches(at(15, 9), "noise 0.25 relative", "", ""));
+  assert.ok(matches(at(15, 9), "file compression low with a prompt", "", ""));
+  const written = new Date(2026, 11, 15).toLocaleDateString(undefined, { month: "long" });
+  assert.ok(matches(at(15, 9), written + " 15", "", ""));
+  assert.ok(!matches(video, "noise", "", ""));
+  assert.ok(matches(at(22, 0), "", "", "", "1"));
+  assert.ok(!matches(at(21, 23), "", "", "", "1"));
+  assert.ok(matches(at(16, 0), "", "", "", "7"));
+  assert.ok(!matches(at(15, 23), "", "", "", "7"));
+  assert.ok(matches(at(1, 1), "", "", "", ""));
+});
+
 test("Open Retrieve Video builds only a single recovery node and never queues the graph", () => {
   let workflow;
   const app = { loadApiJson(graph) { workflow = graph; } };
@@ -119,6 +136,21 @@ test("image selection survives filtering and opens a batch in click order withou
   assert.ok(dialog.removed);
   assert.equal(workflow.nodes[0].widgets_values_named.process_id, "two\n" + image.id);
   assert.deepEqual(calls, [{ action: "list" }]);
+});
+
+test("a job shows its settings and copies them with the model, and older jobs show none", async t => {
+  const copied = [];
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async text => copied.push(text) } } });
+  const settings = { creativity: 0.2, resolution: "2x source", remove_noise: true, prompted: true };
+  api.fetchApi = async () => response([{ ...video, settings }, image]);
+  await open();
+  await actions(0)["Copy settings"].onclick();
+  assert.deepEqual(copied, ["model: Proteus + Apollo\ncreativity: 0.2\nresolution: 2x source\nremove_noise: true\nprompt: used, not saved"]);
+  assert.equal(find(".notice").textContent, "Settings copied.");
+  const facts = index => find(".jobs").children[index].querySelector("section").children[1].children.map(c => c.textContent);
+  const shown = facts(0);
+  assert.equal(shown[shown.indexOf("Settings") + 1], "creativity 0.2, resolution 2x source, remove noise on, with a prompt");
+  assert.ok(!actions(1)["Copy settings"] && !facts(1).includes("Settings"));
 });
 
 test("batch selection flags known size mismatches and drops removed or failed jobs", async () => {

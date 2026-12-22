@@ -165,7 +165,7 @@ test("video button sends only the file selection and quote inputs on explicit cl
   const requests = [];
   api.fetchApi = async (path, options) => {
     requests.push([path, options.method, JSON.parse(options.body)]);
-    return { ok: true, json: async () => ({ report: "Topaz estimate: 3–7 credits\nWARNING Over limit" }) };
+    return { ok: true, json: async () => ({ report: "Topaz estimate: 3–7 credits\nExpected: 4K", cost: [3, 7] }) };
   };
   const box = new Box();
   box.init(node);
@@ -175,15 +175,49 @@ test("video button sends only the file selection and quote inputs on explicit cl
   assert.deepEqual(requests, [["/topaz-api/video/estimate", "POST", {
     file: "clip.MP4", model: { model: "Starlight 2.7", sharpness: 4 }, resolution: "4K (2160p)",
     interpolation: { interpolation: "Apollo", fps: 48, slowmo: 1 }, encoder: "H265 10-bit",
-    compression: "Low", max_credits: 6,
+    compression: "Low",
   }]]);
-  assert.match(box.message.textContent, /Over limit/);
-  assert.deepEqual(box.message.children.map(row => row.className), ["headline", "warning"]);
+  assert.match(box.message.textContent, /Over max_credits \(6\)/);
+  assert.deepEqual(box.message.children.map(row => row.className), ["headline", "warning", undefined]);
   assert.equal(box.message["aria-live"], "polite");
   node.widgets[1].value = 3;
   box.refresh();
-  assert.doesNotMatch(box.message.textContent, /Over limit/);
+  assert.doesNotMatch(box.message.textContent, /Over max_credits/);
+  assert.ok(box.cap.hidden);
   assert.equal(requests.length, 1);
+});
+
+test("changing max_credits keeps the quote and rechecks it without another request", async () => {
+  const { node } = graph();
+  const limit = node.widgets.find(w => w.name === "max_credits");
+  let quotes = 0;
+  api.fetchApi = async () => {
+    quotes++;
+    return reply({ report: "Topaz estimate: 3–7 credits\nExpected: 4K", cost: [3, 7] });
+  };
+  const box = new Box();
+  box.init(node);
+  await box.request();
+  assert.match(box.message.textContent, /Over max_credits \(6\)/);
+  assert.equal(box.cap.textContent, "Set max_credits to 7");
+  limit.value = 0;
+  box.refresh();
+  assert.match(box.message.textContent, /3–7 credits/);
+  assert.doesNotMatch(box.message.textContent, /Over/);
+  assert.equal(box.cap.hidden, false);
+  box.cap.onclick();
+  assert.equal(limit.value, 7);
+  assert.equal(box.cap.hidden, true);
+  assert.match(box.message.textContent, /3–7 credits/);
+  node.inputs.push({ name: "max_credits", link: 4 });
+  box.refresh();
+  assert.equal(box.button.disabled, false);
+  assert.match(box.message.textContent, /3–7 credits/);
+  assert.equal(box.cap.hidden, true);
+  assert.equal(quotes, 1);
+  api.fetchApi = async () => reply({ report: "Topaz estimate: unavailable", cost: null });
+  await box.request();
+  assert.equal(box.cap.hidden, true);
 });
 
 test("imported paths outside the input folder's top level require estimate_only", async () => {

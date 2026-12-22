@@ -14,7 +14,7 @@ from . import video_audio, video_clips
 from .client import TopazHTTPError, api_key
 from .dimensions import OutputSizeError
 from .video import (ENCODERS, INTERPOLATION, MODEL_IDS, NO_UPSCALE, aspect_warning, build_request, check_frames,
-                    check_interpolation, check_limit, estimate_report, output_size, output_timing, video_info)
+                    check_interpolation, estimate_report, output_size, output_timing, video_info)
 from .video_upload import UploadSizeError
 
 FORMATS = {".mp4": "mov", ".mov": "mov", ".m4v": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi"}
@@ -135,8 +135,6 @@ def preview_request(data):
     with path.open("rb") as source:
         if source.read(8)[4:] not in (b"ftyp", b"moov", b"mdat", b"free", b"wide"):
             raise ValueError("Expected MP4 media.")
-    limit = data["max_credits"]
-    check_limit(limit)
     meta, filters, _ = video_info(InputImpl.VideoFromFile(str(path)), data["model"], data["interpolation"])
     rotated = video_clips.rotated_size(path)
     if rotated:
@@ -144,14 +142,14 @@ def preview_request(data):
     body, _ = build_request((*meta, path.stat().st_size), filters, data["resolution"],
                             data["encoder"], data["compression"], data.get("output_width", 0),
                             data.get("output_height", 0), data.get("audio", "Copy"))
-    return body, limit, video_audio.probe(path), bool(rotated)
+    return body, video_audio.probe(path), bool(rotated)
 
 
 async def preview(request):
     if request.content_type != "application/json":
         raise web.HTTPUnsupportedMediaType()
     try:
-        body, limit, source_audio, rotated = await asyncio.to_thread(preview_request, await request.json())
+        body, source_audio, rotated = await asyncio.to_thread(preview_request, await request.json())
     except (UploadSizeError, OutputSizeError, video_audio.AudioError) as exc:
         return web.json_response({"error": str(exc)}, status=400)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RuntimeError):
@@ -164,7 +162,8 @@ async def preview(request):
     try:
         async with aiohttp.ClientSession(headers={"X-API-Key": key, "accept": "application/json"},
                                          timeout=aiohttp.ClientTimeout(total=30), trust_env=True) as session:
-            report, _ = await estimate_report(session, body, limit, source_audio=source_audio)
+            # The browser compares the quote with max_credits, so changing the limit needs no new quote.
+            report, cost = await estimate_report(session, body, 0, source_audio=source_audio)
             if rotated or body["output"]["audioTransfer"] == "None":
                 report += "\nQuote uses the original MP4 size. Run with estimate_only for the prepared upload size."
     except TopazHTTPError as exc:
@@ -172,4 +171,4 @@ async def preview(request):
                                  status=502)
     except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError):
         return web.json_response({"error": "Could not get a Topaz estimate. Try again."}, status=502)
-    return web.json_response({"report": report})
+    return web.json_response({"report": report, "cost": cost})

@@ -525,7 +525,7 @@ def test_clip_prices_and_uploads_only_the_prepared_segment(render, sound_clip, t
     with pytest.raises(ValueError, match="450 frames"):
         run(dict(settings, render_range={"render_range": "Full video"}))
     with pytest.raises(ValueError, match="estimate_only"):
-        video_preview.preview_request(dict(settings, file=source.name, max_credits=4))
+        video_preview.preview_request(dict(settings, file=source.name))
     blocked, report, raw, _ = run(settings, estimate_only=True)
     assert blocked == "blocked" and "Test clip: 2 s to 2.25 s" in report and "6 frames" in report
     assert metadata.extract(raw, "Test clip start (seconds)", 0) == 2
@@ -654,7 +654,7 @@ def test_rotated_input_matches_panel_clip_quote_and_upload(render, tmp_path, mon
     panel = video_preview._source(name)
     assert (panel["width"], panel["height"]) == (180, 320)
     if name.endswith(".mp4") and not trim:
-        canvas, _, _, rotated = video_preview.preview_request(dict(settings, file=name, max_credits=0))
+        canvas, _, rotated = video_preview.preview_request(dict(settings, file=name))
         assert rotated
         assert canvas["output"]["resolution"] == dict(width=360, height=640)
         assert canvas["source"]["size"] == len(original)
@@ -724,7 +724,7 @@ def test_remove_uploads_only_video_packets_and_quotes_the_actual_upload(setup, t
     original = sound_clip.read_bytes()
     assert video_audio.probe(sound_clip) == ("AAC", "AAC")
     settings = dict(setup, video=Clip(str(sound_clip)), audio="Remove", max_credits=5)
-    canvas, _, _, _ = video_preview.preview_request(dict(settings, file=sound_clip.name))
+    canvas, _, _ = video_preview.preview_request(dict(settings, file=sound_clip.name))
     assert canvas["source"]["size"] == len(original)
     assert canvas["output"]["audioTransfer"] == "None" and "audioCodec" not in canvas["output"]
     assert list(tmp_path.iterdir()) == [sound_clip]
@@ -781,7 +781,7 @@ def test_interrupt_audio_removal_before_quote(setup, tmp_path, sound_clip, monke
 ])
 def test_audio_options_match_on_canvas_queued_and_paid_requests(setup, sound_clip, options, transfer, codec):
     settings = dict(setup, video=Clip(str(sound_clip)), max_credits=1, **options)
-    canvas, _, audio, _ = video_preview.preview_request(dict(settings, file=sound_clip.name))
+    canvas, audio, _ = video_preview.preview_request(dict(settings, file=sound_clip.name))
     assert audio == ("AAC", "AAC")
     assert canvas["output"]["audioTransfer"] == transfer and canvas["output"]["audioCodec"] == codec
     created = {"requestId": RID, "estimates": {"cost": [1, 2]}}
@@ -835,8 +835,8 @@ def test_invalid_custom_size_stops_before_conversion_or_quote(setup, monkeypatch
 def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_path):
     (tmp_path / "clip.mp4").write_bytes(video_bytes())
     settings = dict(setup, output_width=1920, max_credits=5)
-    body, limit, _, _ = video_preview.preview_request(dict(settings, file="clip.mp4"))
-    assert limit == 5 and body["output"]["resolution"] == dict(width=1920, height=1080)
+    body, _, _ = video_preview.preview_request(dict(settings, file="clip.mp4"))
+    assert body["output"]["resolution"] == dict(width=1920, height=1080)
     created = {"requestId": RID, "estimates": {"cost": [3, 5]}}
     video._json.side_effect = [
         created, {"available_credits": 10}, created, {"urls": ["https://storage/upload"]}, {},
@@ -1025,9 +1025,12 @@ def test_canvas_quote_cannot_accept_or_send_source_file(setup, monkeypatch, tmp_
             assert [c.args[1] for c in video._json.await_args_list] == ["POST", "GET"]
             body = json.dumps(video._json.await_args_list[0].kwargs["json"])
             assert all(s not in body for s in ["clip.mp4", "local-test-key", "video bytes", "external"])
-            video._json.side_effect = [{"estimates": {"cost": [1, 1]}}, {"available_credits": 10}]
+            video._json.side_effect = [{"estimates": {"cost": [1, 3]}}, {"available_credits": 10}]
             response = await client.post(url, json=dict(settings, file="clip.mp4", audio="Remove"))
-            assert response.status == 200 and "original MP4 size" in (await response.json())["report"]
+            quote = await response.json()
+            assert response.status == 200 and "original MP4 size" in quote["report"]
+            # The panel checks its own max_credits against the range.
+            assert quote["cost"] == [1, 3] and "max_credits" not in quote["report"]
             assert video._json.await_args_list[-2].kwargs["json"]["output"]["audioTransfer"] == "None"
             video.video_upload._put.assert_not_awaited()
             (tmp_path / "portrait.mp4").write_bytes(video_bytes(320, 180, 72, 90))

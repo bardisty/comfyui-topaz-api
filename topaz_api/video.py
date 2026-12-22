@@ -2,6 +2,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -357,6 +358,18 @@ def check_limit(max_credits):
         raise ValueError("max_credits must be a nonnegative integer.")
 
 
+def check_prefix(prefix):
+    """ComfyUI only reports an unusable prefix when saving, after a paid render."""
+    output = folder_paths.get_output_directory()
+    # Windows reads "a:b" as a hidden stream of the file "a", so saving there appears to work.
+    if os.name == "nt" and re.search(r'[<>:"|?*]', os.path.splitdrive(prefix)[1]):
+        raise ValueError('filename_prefix can\'t contain < > : " | ? or * on Windows. '
+                         "For a date, use %year%-%month%-%day%.")
+    folder = os.path.join(output, os.path.dirname(os.path.normpath(prefix)))
+    if not folder_paths.is_within_directory(output, folder):
+        raise ValueError("filename_prefix must stay inside ComfyUI's output folder, such as video/topaz.")
+
+
 def limit_warning(cost, max_credits):
     if cost is None:
         return "Topaz did not return a valid credit estimate."
@@ -521,7 +534,8 @@ class TopazVideoUpscale(io.ComfyNode):
                 io.Combo.Input("compression", options=["Low", "Mid", "High"], default="Low",
                                tooltip="dynamicCompressionLevel for H265/H264/AV1. Low = largest file, best quality."),
                 io.String.Input("filename_prefix", default="video/topaz",
-                                tooltip="Path under ComfyUI's output folder; a counter and the extension are added."),
+                                tooltip="Path under ComfyUI's output folder; a counter and the extension are added. "
+                                        "Accepts %year%, %month%, %day%, %width% and %height%."),
                 io.Int.Input("upload_crf", default=10, min=0, max=30, advanced=True,
                              tooltip="H.264 quality when encoding test clips, rotated or edited videos, or non-MP4 inputs "
                                      "(lower is better; 10 is visually lossless)."),
@@ -561,6 +575,8 @@ class TopazVideoUpscale(io.ComfyNode):
         video_audio.fields(audio)
         if type(estimate_only) is not bool:
             raise ValueError("estimate_only must be a boolean.")
+        if not estimate_only:
+            check_prefix(filename_prefix)
         clip = video_clips.selection(range_inputs)
         (src_w, src_h, fps, frames), filters, aligned = video_info(video, model, interpolation, clip)
         # Reject invalid targets before encoding. A quarter turn can change an
@@ -745,7 +761,8 @@ class TopazRetrieveVideo(io.ComfyNode):
                 io.String.Input("request_id", default="", tooltip="Paste the Topaz video request ID from the node "
                                 "or ComfyUI log, or select a recent request from this browser."),
                 io.String.Input("filename_prefix", default="video/topaz",
-                                tooltip="Path under ComfyUI's output folder. A counter and extension are added."),
+                                tooltip="Path under ComfyUI's output folder. A counter and extension are added. "
+                                        "Accepts %year%, %month%, %day%, %width% and %height%."),
             ],
             outputs=[io.Video.Output(display_name="video"), io.String.Output(display_name="report"), metadata.socket()],
             is_output_node=True,
@@ -755,6 +772,7 @@ class TopazRetrieveVideo(io.ComfyNode):
     async def execute(cls, request_id, filename_prefix="video/topaz") -> io.NodeOutput:
         started = time.monotonic()
         rid = video_jobs.request_id(request_id)
+        check_prefix(filename_prefix)
         logging.info("Retrieving Topaz request %s", rid)
         key = api_key()
         entry = await history.record(key, "video", rid, new=False)

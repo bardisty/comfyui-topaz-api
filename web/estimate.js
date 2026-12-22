@@ -194,6 +194,7 @@ class CreditEstimate extends HTMLElement {
     this.manual = document.createElement("div");
     this.manual.className = "source-inputs";
     this.manual.hidden = true;
+    this.labels = [];
     this.fields = manualLabels.map(name => {
       const field = document.createElement("input");
       field.type = "number";
@@ -205,6 +206,7 @@ class CreditEstimate extends HTMLElement {
       field.addEventListener("input", () => this.refresh());
       label.append(field);
       this.manual.append(label);
+      this.labels.push(label);
       return field;
     });
     this.body.append(this.summary, this.manual);
@@ -223,11 +225,14 @@ class CreditEstimate extends HTMLElement {
     if (result.needsSource && loading) {
       result = { title: "Reading image size…", detail: "Waiting for Load Image", unavailable: true };
     }
-    const manual = linked && !!result.needsSource;
+    // With both output sizes set, only the batch size of an unknown source affects the price.
+    const batchOnly = linked && !source && !loading && !result.needsSource && !result.unavailable;
+    const manual = batchOnly || (linked && !!result.needsSource);
     // Reset a manual quote on rewiring or changes to the source's size controls.
-    const settings = manual ? upstream?.widgets?.filter((w) => /^(width|height|output_width|output_height|batch_size|scale|scale_by|image)$/.test(w.name))
-      .map((w) => w.value).filter((v) => typeof v === "number" || typeof v === "string") : null;
-    const sourceId = JSON.stringify([upstream?.id, linked, settings]);
+    // This node's own sizes don't change its input, so they keep the entries.
+    const settings = source ? null : upstream?.widgets?.filter((w) => /^(width|height|output_width|output_height|batch_size|scale|scale_by|image)$/.test(w.name))
+      .map((w) => w.value).filter((v) => typeof v === "number" || typeof v === "string");
+    const sourceId = JSON.stringify([upstream?.id, linked, !source, settings]);
     if (sourceId !== this.upstreamId) {
       this.upstreamId = sourceId;
       for (const field of this.fields) field.value = "";
@@ -236,6 +241,7 @@ class CreditEstimate extends HTMLElement {
     if (manual) {
       const [w, h, batch] = this.fields.map((f) => f.valueAsNumber);
       const invalid = manualLabels.filter((_, i) => {
+        if (batchOnly && i < 2) return false;
         const f = this.fields[i];
         const bad = !!f.validity?.badInput || (!!f.value && !positive(f.valueAsNumber));
         if (f.getAttribute("aria-invalid") !== String(bad)) f.setAttribute("aria-invalid", String(bad));
@@ -243,22 +249,23 @@ class CreditEstimate extends HTMLElement {
       });
       if (invalid.length) {
         result = { title: "Use whole numbers ≥ 1", detail: "Check " + invalid.join(", ") + ".", warn: true };
-      } else if (positive(w) && positive(h)) {
+      } else if (positive(w) && positive(h) || batchOnly && positive(batch)) {
         source = { w, h, batch };
         result = estimate(this.node, source, pricing);
-      } else {
+      } else if (!batchOnly) {
         result.detail = "Enter the input size. Batch size is optional.";
       }
     }
+    this.manual.hidden = !manual;
+    for (const label of this.labels.slice(0, 2)) label.hidden = batchOnly;
     this.quotedSource = source;
-    this.manualQuote = manual && positive(source?.w) && positive(source?.h);
+    this.manualQuote = manual && !!source;
     const { title, detail, warn } = result;
-    const heading = manual ? "Manual  " + title : title;
+    const heading = manual && !(batchOnly && !source) ? "Manual  " + title : title;
     if (this.heading.textContent === heading && this.detail.textContent === detail) return;
     this.heading.textContent = heading;
     this.summary.className = warn ? "estimate-summary warning" : "estimate-summary";
     this.detail.textContent = detail;
-    this.manual.hidden = !manual;
     this.title = heading + "\n" + detail;
   }
 }

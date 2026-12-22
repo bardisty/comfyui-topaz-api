@@ -213,6 +213,49 @@ test("guide prices use current scale, limit and manual batch without changing th
   assert.equal(widget.modelCosts()["Wonder 4"], "Estimate unavailable");
 });
 
+test("setting both output sizes keeps manual entries and still counts the batch", () => {
+  const source = node("Unknown", { width: 64 });
+  const sources = { image: source };
+  const upscale = node("TopazAPIImageUpscale", {
+    model: "Bloom 2", scale: 2, output_width: 0, output_height: 0 }, sources);
+  Object.assign(upscale, { size: [300, 300], computeSize: () => [300, 300], setSize() {} });
+  const widget = {};
+  let box;
+  upscale.addDOMWidget = (_, type, el) => { box = el; return widget; };
+  extension.beforeRegisterNodeDef(null, { name: upscale.comfyClass, input: { required: { scale: ["INT", pricing] } } });
+  extension.nodeCreated(upscale);
+  const edit = (key, value) => { upscale.widgets.find(w => w.name === key).value = value; };
+  const read = () => { box.refresh(); return box.heading.textContent; };
+  const type = values => box.fields.forEach((field, i) => { field.value = String(values[i] ?? ""); field.valueAsNumber = values[i] ?? NaN; });
+  read();
+  type([1024, 1024, 8]);
+  assert.equal(read(), "Manual  Est. 24 credits");
+  assert.ok(box.labels.every(label => !label.hidden));
+  edit("output_width", 2048);
+  assert.equal(read(), "Manual  Est. 24 credits");
+  // The text stays the same here, so only the fields show the change.
+  edit("output_height", 2048);
+  assert.equal(read(), "Manual  Est. 24 credits");
+  assert.equal(box.manual.hidden, false);
+  assert.deepEqual(box.labels.map(label => !!label.hidden), [true, true, false]);
+  assert.equal(widget.modelCosts()["Standard 2"], "Manual  Est. 8 credits");
+  type([]);
+  assert.equal(read(), "Est. 3 credits / image");
+  type([undefined, undefined, 2]);
+  assert.equal(read(), "Manual  Est. 6 credits");
+  edit("output_height", 0);
+  assert.match(read(), /output MP/);
+  assert.deepEqual(box.fields.map(field => field.value), ["", "", "2"]);
+  source.widgets[0].value = 128;
+  read();
+  assert.deepEqual(box.fields.map(field => field.value), ["", "", ""]);
+  type([512, 512, 3]);
+  sources.image = node("EmptyImage", { width: 512, height: 512, batch_size: 1 });
+  edit("output_width", 0);
+  assert.equal(read(), "Est. 1 credit");
+  assert.equal(box.manual.hidden, true);
+});
+
 test("manual prices reject invalid dimensions and out-of-range scale", () => {
   const upscale = node("TopazAPIImageUpscale", { model: "Bloom 2", scale: 2 });
   assert.doesNotMatch(estimate(upscale, { w: 0.5, h: 512 }, pricing).title, /Est\./);

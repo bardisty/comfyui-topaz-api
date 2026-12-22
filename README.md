@@ -453,7 +453,7 @@ Topaz [prices images](https://developer.topazlabs.com/getting-started/model-pric
 | Standard Max, Recover 3, Redefine | 4 MP | 2 credits | 5 credits |
 | Bloom 2, Bloom 1 Realism, Bloom 1 Creative | 2 MP | 3 credits | 9 credits |
 
-**`max_credits` stops the upload if the estimated batch cost exceeds your limit.** Its default of **0** disables the check. ComfyUI processes a list one item at a time, so each item gets its own limit. The estimate can't guarantee a final charge.
+**`max_credits` stops the upload if the estimated batch cost exceeds your limit.** Its default of **0** disables the check. ComfyUI runs the node once for each item in a list, so each item gets its own limit. Up to four image items or two videos run at a time, and **Stop** cancels the ones still waiting without a charge. The estimate can't guarantee a final charge.
 
 <details>
 <summary>How the estimate works with connections, batches and retries</summary>

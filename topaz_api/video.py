@@ -437,10 +437,14 @@ async def _finish(session, rid, workdir, filename_prefix, *, entry, started, pla
     recovering = retrieving or reused
     try:
         status = await video_jobs.receive(session, API, rid, path, recovering=recovering, entry=entry)
+    except video_jobs.JobFailed as exc:
+        if retrieving:
+            raise
+        raise video_jobs.JobFailed(f"{exc} Queue again with the same render_version for a new quote and render.") from None
     except RuntimeError as exc:
         if reused:
             raise RuntimeError(f"Found a matching video job. No new render submitted. {exc} "
-                               "Choose an unused render_version only if you want a new paid job.") from None
+                               "Choose an unused render_version under advanced inputs only if you want a new paid job.") from None
         raise
     try:
         delivered = video_jobs.media_info(path)
@@ -667,10 +671,14 @@ class TopazVideoUpscale(io.ComfyNode):
                         entry = await _save_quote(key, rid, plan["model"], (out_w, out_h), quote, token)
                         job.remember(rid, quote)
                         await cls._submit(s, rid, src_path, original, entry, job=job, size=(out_w, out_h))
-                    return await _finish(s, rid, workdir, filename_prefix, entry=entry, started=started, plan=plan,
-                                         details=details, quote=job.estimate, reused=reused,
-                                         max_credits=0 if reused else max_credits, expected_size=(out_w, out_h),
-                                         output=body["output"], source_audio=source_audio)
+                    try:
+                        return await _finish(s, rid, workdir, filename_prefix, entry=entry, started=started, plan=plan,
+                                             details=details, quote=job.estimate, reused=reused,
+                                             max_credits=0 if reused else max_credits, expected_size=(out_w, out_h),
+                                             output=body["output"], source_audio=source_audio)
+                    except video_jobs.JobFailed:
+                        job.id = ""
+                        raise
 
     @staticmethod
     async def _submit(session, rid, src_path, original, entry=None, *, job=None, size=None):

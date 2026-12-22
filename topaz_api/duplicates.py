@@ -130,7 +130,8 @@ async def _lookup(scope, kind, fingerprint, snapshot, recent):
         raise RuntimeError("The matching job in Topaz history has no ID. Check the original job.")
     # Preserve partial image retries. Failed positions can be replaced
     # on the next run without paying again for successful siblings.
-    if kind == "image" and row["status"] in ("failed", "canceled", "deleted", "expired"):
+    # Topaz only promises not to charge for failed videos. Keep the others for the user to check.
+    if row["status"] in (("failed", "canceled", "deleted", "expired") if kind == "image" else ("failed",)):
         return Match()
     estimate = (row["low"], row["high"]) if row["low"] is not None else None
     return Match(row["id"], row["created"] / 1000, estimate)

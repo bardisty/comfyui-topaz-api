@@ -194,7 +194,49 @@ def test_simultaneous_identical_video_runs_accept_only_one_job(render):
     assert [call.args[1] for call in video._json.await_args_list] == ["POST", "PATCH", "PATCH", "GET", "GET"]
 
 
-@pytest.mark.parametrize("status", ["requested", "accepted", "expired", "failed", "canceled", "unknown"])
+@pytest.mark.parametrize("persist", [True, False])
+def test_failed_video_gets_a_fresh_quote_on_the_next_run(render, monkeypatch, persist):
+    if not persist:
+        monkeypatch.setenv("TOPAZ_API_DISABLE_HISTORY", "1")
+    respond = video._json.side_effect
+
+    async def fail(session, method, url, **kwargs):
+        if url.endswith("/status"):
+            return {"status": "failed", "errorCode": "TIMEOUT_QUEUE"}
+        return await respond(session, method, url, **kwargs)
+
+    video._json.side_effect = fail
+    with pytest.raises(video_jobs.JobFailed, match=rf"{RID}.*TIMEOUT_QUEUE.*doesn't charge.*Queue again"):
+        run(render)
+    assert not duplicates._recent
+    video._json.side_effect = respond
+    with pytest.raises(ValueError, match="max_credits"):
+        run(render, max_credits=3)
+    video.video_upload._put.assert_awaited_once()
+    item = json.loads(run(render, max_credits=4)[2])["items"][0]
+    assert not item["reused"] and item["id"] != RID
+    assert json.loads(run(render)[2])["items"][0] == dict(item, reused=True)
+    assert video.video_upload._put.await_count == 2
+
+
+def test_video_that_failed_while_comfyui_was_closed_is_released_after_one_check(render):
+    run(render)
+    scope = history.execution_scope("local-test-key")
+    with history._database() as db:
+        db.execute("UPDATE jobs SET status='processing', completed=0 WHERE owner=?", (scope,))
+    duplicates._recent.clear()
+    respond = video._json.side_effect
+    video._json.reset_mock()
+    video._json.side_effect = None
+    video._json.return_value = {"status": "failed"}
+    with pytest.raises(video_jobs.JobFailed, match="Queue again"):
+        run(render)
+    assert [call.args[1] for call in video._json.await_args_list] == ["GET"]
+    video._json.side_effect = respond
+    assert not json.loads(run(render)[2])["items"][0]["reused"]
+
+
+@pytest.mark.parametrize("status", ["requested", "accepted", "expired", "canceled", "unknown"])
 def test_matching_video_never_resubmits_on_unavailable_result(render, status):
     run(render)
     video._json.reset_mock()

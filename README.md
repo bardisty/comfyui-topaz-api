@@ -458,7 +458,7 @@ Topaz [prices images](https://developer.topazlabs.com/getting-started/model-pric
 <details>
 <summary>How the estimate works with connections, batches and retries</summary>
 
-The estimate reads dimensions from **Load Image** and common workflows such as **Empty Latent Image → KSampler → VAE Decode**. If both output dimensions are set, the node can estimate credits even when the source size is unknown. When the batch size is unknown, it shows credits per image. If prompted, enter the input width, height and optional batch size under **Manual**. These values only affect the estimate and aren't saved. A connected model or size input can defer the estimate until execution.
+The estimate reads dimensions from **Load Image** and common workflows such as **Empty Latent Image → KSampler → VAE Decode**. If both output dimensions are set, the node can estimate credits even when the source size is unknown. When the batch size is unknown, it shows credits per image. If prompted, enter the input width, height and optional batch size under **Manual**. With both output dimensions set, it only asks for the batch size. These values only affect the estimate and aren't saved. A connected model or size input can defer the estimate until execution.
 
 At execution, the node checks actual input dimensions and the full batch count, including reused jobs. If Topaz reports a different cost, the report warns you and the node checks the remaining budget before submitting another image.
 

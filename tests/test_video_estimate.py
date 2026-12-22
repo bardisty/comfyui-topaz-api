@@ -1,6 +1,8 @@
 import asyncio
 import io
 import json
+import ntpath
+import os
 import sys
 from dataclasses import dataclass
 from fractions import Fraction
@@ -16,7 +18,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import (TopazAPIExtension, account, duplicates, history, metadata, video, video_audio,
+from topaz_api import (TopazAPIExtension, account, client, duplicates, history, metadata, video, video_audio,
                        video_clips, video_jobs, video_preview)
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
@@ -154,6 +156,32 @@ def test_new_render_settings_require_a_fresh_quote_and_match_independently(rende
         item = json.loads(run(options)[2])["items"][0]
         assert item["reused"] and item["id"] == expected
     assert video.video_upload._put.await_count == 2
+
+
+def test_listed_videos_accept_two_jobs_at_a_time(render):
+    save = video_jobs._download.side_effect
+
+    def accepted():
+        return sum(call.args[2].endswith("/accept") for call in video._json.await_args_list)
+
+    async def run_list():
+        release = asyncio.Event()
+
+        async def finish(download, path):
+            await release.wait()
+            save(download, path)
+
+        video_jobs._download.side_effect = finish
+        jobs = [asyncio.ensure_future(video.TopazVideoUpscale.execute(**render, render_version=i)) for i in range(5)]
+        while accepted() < client.JOB_SLOTS["video"]:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        assert accepted() == 2
+        release.set()
+        return await asyncio.gather(*jobs)
+
+    assert len(asyncio.run(run_list())) == accepted() == 5
+    assert not client._slots["video"]
 
 
 def test_simultaneous_identical_video_runs_accept_only_one_job(render):
@@ -832,6 +860,41 @@ def test_invalid_custom_size_stops_before_conversion_or_quote(setup, monkeypatch
     video._json.assert_not_awaited()
 
 
+@pytest.mark.parametrize("prefix,ok", [
+    ("video/%date:yyyy-MM-dd%/clip", False), ("%date:yyyy-MM-dd%_clip", False), ("video/what?", False),
+    ("video/%year%-%month%-%day%/clip", True), (r"video\clip", True), (r"D:\out\video\clip", True),
+])
+def test_windows_prefixes_are_checked_before_saving(monkeypatch, prefix, ok):
+    monkeypatch.setattr(video, "os", SimpleNamespace(name="nt", path=ntpath))
+    monkeypatch.setattr(video.folder_paths, "get_output_directory", lambda: r"D:\out")
+    monkeypatch.setattr(video.folder_paths, "is_within_directory", lambda *_: True)
+    if ok:
+        video.check_prefix(prefix)
+    else:
+        with pytest.raises(ValueError, match="%year%-%month%-%day%"):
+            video.check_prefix(prefix)
+
+
+def test_unusable_prefix_stops_a_paid_run_before_conversion_or_quote(setup, monkeypatch, tmp_path):
+    folders = []
+
+    def within(output, folder):
+        folders.append(os.path.relpath(folder, output))
+        return ".." not in folders[-1]
+
+    monkeypatch.setattr(video.folder_paths, "get_output_directory", lambda: str(tmp_path))
+    monkeypatch.setattr(video.folder_paths, "is_within_directory", within)
+    setup["filename_prefix"] = "../clip"
+    monkeypatch.setattr(Clip, "save_to", lambda *a, **kw: pytest.fail("must check the prefix before converting"))
+    with pytest.raises(ValueError, match="output folder"):
+        run(setup)
+    with pytest.raises(ValueError, match="output folder"):
+        asyncio.run(video.TopazRetrieveVideo.execute(RID, "../clip"))
+    video._json.assert_not_awaited()
+    video.check_prefix("video/topaz")
+    assert folders == ["..", "..", "video"]
+
+
 def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_path):
     (tmp_path / "clip.mp4").write_bytes(video_bytes())
     settings = dict(setup, output_width=1920, max_credits=5)
@@ -855,6 +918,16 @@ def test_custom_target_matches_canvas_estimate_only_and_paid_request(setup, tmp_
     assert "WARNING Requested 1920×1080, received 2560×1440" in report
     assert [call.kwargs["json"]["output"] for call in video._json.await_args_list if call.args[1] == "POST"] == [
         body["output"], body["output"]]
+
+
+def test_size_limit_names_the_dimensions_of_an_upright_source(setup):
+    setup.update(model={"model": "Starlight 2.7", "sharpness": 4}, output_width=4500)
+    with pytest.raises(ValueError, match="4500×2532"):
+        run(setup)
+    setup.update(model={"model": "Proteus", "parameters": "Auto"}, encoder="H264", output_width=5000)
+    with pytest.raises(ValueError, match="5000×2812.*Use H265"):
+        run(setup)
+    video._json.assert_not_awaited()
 
 
 def test_changed_aspect_ratio_warns_and_uses_new_quote_for_limit(setup):

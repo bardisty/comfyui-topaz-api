@@ -25,12 +25,15 @@ export function previewData(node, file = loadedFile(node)) {
   return data.model.model && data.interpolation.interpolation ? data : null;
 }
 
-// The limit doesn't change Topaz's price, so compare it here and keep the quote.
-function creditLimit(node) {
-  const i = node.inputs.findIndex(input => input.name === "max_credits");
+// A connected setting's own value may not be what the run receives.
+function setting(node, name) {
+  const i = node.inputs.findIndex(input => input.name === name);
   if (i >= 0 && linked(node, i)) return;
-  return node.widgets?.find(w => w.name === "max_credits")?.value;
+  return node.widgets?.find(w => w.name === name)?.value;
 }
+
+// The limit doesn't change Topaz's price, so compare it here and keep the quote.
+const creditLimit = node => setting(node, "max_credits");
 
 class VideoEstimate extends HTMLElement {
   connectedCallback() {
@@ -84,11 +87,16 @@ class VideoEstimate extends HTMLElement {
     const data = previewData(this.node, file);
     const body = data && JSON.stringify(data);
     const clip = testClip(this.node);
-    if (body === this.body && file === this.file && clip === this.clip) {
+    // After a paid test, switching back to the full video would charge for all of it.
+    if (clip) this.leftClip = false;
+    else if (this.clip) this.leftClip = true;
+    const paid = !!this.leftClip && setting(this.node, "estimate_only") === false;
+    if (body === this.body && file === this.file && clip === this.clip && paid === this.paid) {
       if (this.quote && creditLimit(this.node) !== this.quote.limit) this.showQuote();
       return;
     }
     this.clip = clip;
+    this.paid = paid;
     this.body = body;
     this.file = file;
     this.pending = this.quote = null;
@@ -98,17 +106,20 @@ class VideoEstimate extends HTMLElement {
     this.message.className = "quote-text";
     this.message.style.minHeight = "";
     this.scrollTop = 0;
+    let text;
     if (body) {
-      this.message.textContent = "Sends metadata, settings and any prompt to Topaz. No video upload or credit reservation.";
+      text = "Sends metadata, settings and any prompt to Topaz. No video upload or credit reservation.";
     } else if (clip) {
-      this.message.textContent = "Run with estimate_only on for a clip quote.\nTest renders cost credits.";
+      text = "Run with estimate_only on for a clip quote.\nTest renders cost credits.";
     } else if (file && !file.toLowerCase().endsWith(".mp4")) {
-      this.message.textContent = "ComfyUI converts this file to MP4. Run with estimate_only on to check upload size and credits.";
+      text = "ComfyUI converts this file to MP4. Run with estimate_only on to check upload size and credits.";
     } else if (file) {
-      this.message.textContent = "Run with estimate_only on to get a quote using connected settings.";
+      text = "Run with estimate_only on to get a quote using connected settings.";
     } else {
-      this.message.textContent = "Use Load Video with an MP4 directly in the input folder, or run with estimate_only on.";
+      text = "Use Load Video with an MP4 directly in the input folder, or run with estimate_only on.";
     }
+    if (paid) text = "WARNING Full video with estimate_only off. The next run renders and charges for the whole video.\n" + text;
+    renderLines(this.message, text);
   }
 
   async request() {
@@ -143,6 +154,8 @@ class VideoEstimate extends HTMLElement {
     this.message.style.minHeight = "";
     this.message.className = failed ? "quote-text warning" : "quote-text";
     if (failed) return renderLines(this.message, text);
+    // A quote answers the warning. Keep it from replacing the price later.
+    this.leftClip = this.paid = false;
     this.quote = { report: text, cost: Array.isArray(cost) && cost.length === 2 && cost.every(Number.isSafeInteger) ? cost : null };
     this.showQuote();
   }

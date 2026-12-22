@@ -15,7 +15,7 @@ from comfy_api.latest import Input, InputImpl, Types, io, ui
 
 from . import duplicates, history, metadata, video_audio, video_clips, video_jobs, video_upload
 from .account import credit_balance
-from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key
+from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key, job_slot
 from .dimensions import OutputSizeError, custom_size, size_inputs
 
 API = "https://api.topazlabs.com/video"
@@ -643,7 +643,7 @@ class TopazVideoUpscale(io.ComfyNode):
                         raise comfy.model_management.InterruptProcessingException("Stopped before submitting the video.")
 
                 token = await duplicates.video_fingerprint(key, render_version, body, src_path, original, check)
-                async with duplicates.claim(key, "video", token, check) as job:
+                async with job_slot("video", check), duplicates.claim(key, "video", token, check) as job:
                     reused = bool(job.id)
                     if reused:
                         rid = video_jobs.request_id(job.id)

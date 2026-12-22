@@ -18,7 +18,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from topaz_api import (TopazAPIExtension, account, duplicates, history, metadata, video, video_audio,
+from topaz_api import (TopazAPIExtension, account, client, duplicates, history, metadata, video, video_audio,
                        video_clips, video_jobs, video_preview)
 
 RID = "3f7e5388-a840-428d-93c1-fba47a7dedaa"
@@ -156,6 +156,32 @@ def test_new_render_settings_require_a_fresh_quote_and_match_independently(rende
         item = json.loads(run(options)[2])["items"][0]
         assert item["reused"] and item["id"] == expected
     assert video.video_upload._put.await_count == 2
+
+
+def test_listed_videos_accept_two_jobs_at_a_time(render):
+    save = video_jobs._download.side_effect
+
+    def accepted():
+        return sum(call.args[2].endswith("/accept") for call in video._json.await_args_list)
+
+    async def run_list():
+        release = asyncio.Event()
+
+        async def finish(download, path):
+            await release.wait()
+            save(download, path)
+
+        video_jobs._download.side_effect = finish
+        jobs = [asyncio.ensure_future(video.TopazVideoUpscale.execute(**render, render_version=i)) for i in range(5)]
+        while accepted() < client.JOB_SLOTS["video"]:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        assert accepted() == 2
+        release.set()
+        return await asyncio.gather(*jobs)
+
+    assert len(asyncio.run(run_list())) == accepted() == 5
+    assert not client._slots["video"]
 
 
 def test_simultaneous_identical_video_runs_accept_only_one_job(render):

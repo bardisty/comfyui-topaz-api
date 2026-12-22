@@ -16,7 +16,7 @@ from comfy_api.latest import io
 
 from . import duplicates, history, live, metadata
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key, job_slot
-from .dimensions import custom_size, size_inputs
+from .dimensions import check_range, custom_size, size_inputs
 from .image_models import MODEL_GUIDE, MP_PER_CREDIT, history_settings, model_options, request_fields
 from .transparency import apply_alpha, fill_hidden, source_alpha
 
@@ -339,6 +339,22 @@ class TopazImageUpscale(io.ComfyNode):
             ],
             outputs=[io.Image.Output(display_name="image"), io.String.Output(display_name="report"), metadata.socket()],
         )
+
+    @classmethod
+    def validate_inputs(cls, model=None, max_credits=None, output_width=0, output_height=0, estimate_only=False):
+        """Fail when the workflow is queued, before any upstream node runs. Connected values are None.
+        Raise instead of returning text, which ComfyUI would repeat for every input named here."""
+        check_range(MAX_SIDE, output_width, output_height)
+        if max_credits is not None and max_credits < 0:
+            raise ValueError("max_credits must be a nonnegative integer.")
+        name = model and model.get("model")
+        if name and output_width and output_height:
+            # With both sides set, one image already has a known size and price.
+            plan_batch((1, 1, 1, 3), name, 1, max_credits or 0, output_width, output_height,
+                       estimate_only=estimate_only is not False)
+        if estimate_only is False:
+            api_key()
+        return True
 
     @classmethod
     @live.tracked

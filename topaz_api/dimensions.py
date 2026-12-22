@@ -18,6 +18,13 @@ def size_inputs(max_side, *, video=False):
     ]
 
 
+def check_range(max_side, *sides):
+    """ComfyUI skips its own range check for inputs a node validates itself. Connected values are None."""
+    for value in sides:
+        if value is not None and not 0 <= value <= max_side:
+            raise OutputSizeError(f"Output dimensions must be between 0 and {max_side:,} pixels.")
+
+
 def custom_size(src_w, src_h, output_width, output_height, *, step=1):
     for name, n in (("output_width", output_width), ("output_height", output_height)):
         if type(n) is not int or n < 0:

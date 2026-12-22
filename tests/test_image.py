@@ -295,6 +295,36 @@ def test_list_items_take_turns(mock_batch, monkeypatch):
     assert not client._slots["image"]
 
 
+def test_queue_check_needs_a_key_only_for_a_certain_paid_run(monkeypatch):
+    check = image.TopazImageUpscale.validate_inputs
+    monkeypatch.delenv("TOPAZ_API_KEY", raising=False)
+    with pytest.raises(client.KeyConfigError, match="No Topaz API key"):
+        check()
+    # A connected switch is None until it runs.
+    assert check(estimate_only=True) is True and check(estimate_only=None) is True
+    monkeypatch.setenv("TOPAZ_API_KEY", "test-key")
+    assert check(model={"model": None}, max_credits=None, output_width=None, output_height=None) is True
+
+
+def test_queue_check_uses_only_what_is_certain_before_the_image_arrives(monkeypatch):
+    monkeypatch.setenv("TOPAZ_API_KEY", "test-key")
+    bloom = dict(model={"model": "Bloom 2"}, max_credits=2)
+
+    def check(**options):
+        return image.TopazImageUpscale.validate_inputs(**bloom | options)
+
+    with pytest.raises(ValueError, match="Estimated 3 Topaz credits"):
+        check(output_width=2048, output_height=2048)
+    assert check(output_width=2048, output_height=2048, estimate_only=True)
+    assert check(output_width=2048, output_height=2048, max_credits=None)
+    assert check(output_width=2048, output_height=0) and check(output_width=2048, output_height=None)
+    with pytest.raises(ValueError, match="smaller output size"):
+        check(output_width=20000, output_height=20000, max_credits=0)
+    for bad in (dict(output_width=-1), dict(output_height=32001), dict(max_credits=-1)):
+        with pytest.raises(ValueError):
+            check(**bad)
+
+
 def test_history_keeps_the_node_settings_but_only_notes_a_prompt(mock_batch, _history_directory):
     def run(model, **options):
         asyncio.run(image.TopazImageUpscale.execute(Batch(1), model, 2, **options))

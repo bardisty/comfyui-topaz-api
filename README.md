@@ -121,6 +121,8 @@ Click **Check API key & balance** on any upscale or retrieval node in this pack.
 
 **API key verified** means Topaz accepted the key. The dialog shows which key source ComfyUI used. Compare your estimate with **Available** credits. **Total** includes any credits already **Reserved** for other jobs. A valid key can have zero available credits. Click **Refresh** to check again. [Topaz credit balance](https://developer.topazlabs.com/reference/account/credits)
 
+**Image Upscale** and **Video Upscale** also check for a key and for settings that can't work when you queue, before any other node starts. A long generation won't finish only to fail at the upscale. Local image estimates don't need a key. To run a workflow without a key when its Topaz nodes sit behind a switch, bypass them with **Ctrl+B**.
+
 The key stays out of the browser, saved workflows and output metadata. **On a shared server, anyone with access to ComfyUI can check the balance or cancel a video if they know its request ID.** Anyone who can run the nodes can spend credits. Only give access to people you trust.
 
 To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disable video cancellation and its estimates, set `TOPAZ_API_DISABLE_VIDEO_CANCEL=1`. To disable [job history](#job-history), set `TOPAZ_API_DISABLE_HISTORY=1`. Restart ComfyUI after changing these settings.

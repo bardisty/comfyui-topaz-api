@@ -16,7 +16,7 @@ from comfy_api.latest import Input, InputImpl, Types, io, ui
 from . import duplicates, history, live, metadata, video_audio, video_clips, video_jobs, video_upload
 from .account import credit_balance
 from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key, job_slot
-from .dimensions import OutputSizeError, custom_size, size_inputs
+from .dimensions import OutputSizeError, check_range, custom_size, size_inputs
 
 API = "https://api.topazlabs.com/video"
 AST2_MAX_FRAMES, AST2_MAX_FRAMES_WITH_PROMPT = 9000, 450
@@ -96,6 +96,7 @@ ENCODERS = {
     "AV1 10-bit": ("AV1", "10-bit", "mp4"),
 }
 ENCODER_MAX_SIDE = {"H264": 4096}
+MAX_SIDE = 16384
 # Only explicit pixel targets opt in to larger encodes. Keep the 8192 px
 # safeguard on existing workflows. Limits are long edge, short edge.
 LARGE_TARGETS = {"AV1": (16384, 8704), "ProRes": (16384, 16384)}
@@ -586,7 +587,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 io.Boolean.Input("estimate_only", default=False, optional=True, label_on="yes (estimate)", label_off="no (paid)",
                                  tooltip="On: run this node for a quote only. Sends video metadata, settings and any "
                                          "prompt to Topaz. Returns a report and blocks the video output. Other nodes can still run."),
-                *size_inputs(16384, video=True),
+                *size_inputs(MAX_SIDE, video=True),
                 io.Combo.Input("audio", options=list(video_audio.OPTIONS), default="Copy", optional=True,
                                tooltip="Copy keeps the upload's audio. Convert asks Topaz to change the codec. "
                                        "Remove strips audio locally before upload. For slow motion, check sync "
@@ -605,6 +606,32 @@ class TopazVideoUpscale(io.ComfyNode):
     def fingerprint_inputs(cls, estimate_only=False, **kwargs):
         # Refresh explicit quotes without forcing a second paid run on cache hits.
         return float("nan") if estimate_only else None
+
+    @classmethod
+    def validate_inputs(cls, model=None, interpolation=None, encoder=None, filename_prefix=None, max_credits=0,
+                        output_width=0, output_height=0, estimate_only=False):
+        """Fail when the workflow is queued, before any upstream node runs. Connected values are None.
+        Raise instead of returning text, which ComfyUI would repeat for every input named here."""
+        check_range(MAX_SIDE, output_width, output_height)
+        if max_credits is not None:
+            check_limit(max_credits)
+        name = model and model.get("model")
+        choice = interpolation and interpolation.get("interpolation")
+        if encoder is not None and encoder not in ENCODERS:
+            raise ValueError("Choose an encoder from the menu.")
+        if name and choice:
+            check_interpolation(name, choice)
+            first = MODEL_IDS.get(name) or INTERPOLATION.get(choice)
+            if not first:
+                raise ValueError("Nothing to do: choose a model or turn on interpolation.")
+            if None not in (encoder, output_width, output_height) and (output_width or output_height):
+                custom_size(1, 1, output_width, output_height, step=4)
+                if first in INTERPOLATION.values() or (output_width and output_height):
+                    output_size(output_width, output_height, first, None, ENCODERS[encoder][0], output_width, output_height)
+        if filename_prefix is not None and estimate_only is False:
+            check_prefix(filename_prefix)
+        api_key()
+        return True
 
     @classmethod
     @live.tracked

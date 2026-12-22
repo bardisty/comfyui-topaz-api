@@ -10,7 +10,6 @@ What changed in each Topaz API release, newest first. Each release's [GitHub rel
 - **Topaz nodes behind a switch that is off** now need an API key, because paid upscales check for one when you queue. Bypass them with **Ctrl+B** to run the workflow without a key.
 - **List inputs** now run up to four images or two videos at a time. Before, every item started at once, so a long list can take longer.
 - **Failed videos** render again when you queue the same settings. Before, you had to change `render_version`. The new run gets a fresh quote and checks `max_credits`.
-- **Job history** now saves the settings of new jobs, but never your prompt text. If other people can open your ComfyUI, such as on a shared server, they can see those settings too.
 
 ### New
 
@@ -33,7 +32,7 @@ What changed in each Topaz API release, newest first. Each release's [GitHub rel
 
 #### Find out how you made a result
 
-- **Job history** shows the settings behind each new job, with a button to copy them. Search by setting or date, or show only today or the last seven days. See [Job history](https://github.com/bardisty/comfyui-topaz-api/blob/v0.4.0/README.md#job-history).
+- **Job history** shows the settings behind each new job, with a button to copy them. Prompt text is never saved. Search by setting or date, or show only today or the last seven days. See [Job history](https://github.com/bardisty/comfyui-topaz-api/blob/v0.4.0/README.md#job-history).
 - **Compare images** is a new [example workflow](https://github.com/bardisty/comfyui-topaz-api/blob/v0.4.0/example_workflows/compare-images.json) for inspecting two images with a slider. It needs no API key or credits.
 
 ### Fixed

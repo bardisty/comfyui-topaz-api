@@ -366,7 +366,7 @@ class TopazImageUpscale(io.ComfyNode):
             data = metadata.document("image", "estimate", started, items=[], output=None, model=name,
                                      source=source, requested=requested, settings=settings,
                                      estimate=(estimate, estimate), per_image=each)
-            return io.NodeOutput(ExecutionBlocker(None), report, data, ui={"text": (report,)})
+            return io.NodeOutput(ExecutionBlocker(None), report, data, ui={"text": (report,), "topaz_input": ([w, h, batch],)})
 
         import torch
 
@@ -446,7 +446,7 @@ class TopazImageUpscale(io.ComfyNode):
         report = "\n".join([*lines, *warnings, *ids])
         data = metadata.images(started, items, output, model=name, settings=settings,
                                source=source, requested=requested)
-        return io.NodeOutput(torch.from_numpy(output), report, data, ui={"text": (report,)})
+        return io.NodeOutput(torch.from_numpy(output), report, data, ui={"text": (report,), "topaz_input": ([w, h, batch],)})
 
 
 def _process_ids(value):

@@ -231,7 +231,7 @@ def test_batch_round_trip_with_rate_limit_and_separate_storage(monkeypatch, opti
     assert report.splitlines() == [
         "Standard 2", f"6×4 → {size[0]}×{size[1]}, 2 images", "Topaz credits: 2 (estimated 2)", "0", "1",
     ]
-    assert ui["text"] == (report,)
+    assert ui == {"text": (report,), "topaz_input": ([6, 4, 2],)}
     assert "test-secret" not in report
 
 

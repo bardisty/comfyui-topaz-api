@@ -10,6 +10,10 @@ globalThis.HTMLElement = class {
   setAttribute(name, value) { this[name] = value; }
   getAttribute(name) { return this[name]; }
   addEventListener() {}
+  // Real elements refuse to have these replaced.
+  get prefix() { return null; }
+  get children() { return []; }
+  get attributes() { return []; }
 };
 globalThis.customElements = { define: (_, ctor) => { Box = ctor; } };
 globalThis.document = {
@@ -294,6 +298,81 @@ test("choosing the cheaper size edits one control in one undo step", () => {
   assert.deepEqual(log, ["before", ["output_width", 2000, 0], "after"]);
   assert.equal(box.saving.hidden, true);
   assert.equal(box.heading.textContent, "Est. 4 credits");
+});
+
+test("newer samplers, image scaling and bypassed nodes keep the input size known", () => {
+  const latent = node("EmptyFlux2LatentImage", { width: 833, height: 1216, batch_size: 2 });
+  const sampler = node("SamplerCustomAdvanced", {}, { latent_image: latent });
+  const decoded = node("VAEDecode", {}, { samples: sampler });
+  assert.deepEqual(dimensions(decoded), { w: 833, h: 1216, batch: 2 });
+  // Python rounds 1249.5 to 1250 and 2082.5 to 2082.
+  const by = node("ImageScaleBy", { scale_by: 1.5 }, { image: decoded });
+  assert.deepEqual(dimensions(by), { w: 1250, h: 1824, batch: 2 });
+  by.widgets[0].value = 2.5;
+  assert.deepEqual(dimensions(by), { w: 2082, h: 3040, batch: 2 });
+  by.inputs.push({ name: "scale_by", link: 9 });
+  assert.equal(dimensions(by), null);
+  const scale = node("ImageScale", { width: 0, height: 608 }, { image: decoded });
+  assert.deepEqual(dimensions(scale), { w: 416, h: 608, batch: 2 });
+  scale.widgets[1].value = 0;
+  assert.deepEqual(dimensions(scale), { w: 833, h: 1216, batch: 2 });
+  assert.equal(dimensions(node("ImageScale", { width: 512, height: 0 }, { image: node("Unknown") })), null);
+  const invert = node("ImageInvert", {}, { image: scale });
+  Object.assign(scale, { mode: 4 });
+  Object.assign(scale.inputs[0], { type: "IMAGE" });
+  Object.assign(invert.inputs[0], { type: "IMAGE" });
+  assert.deepEqual(dimensions(invert), { w: 833, h: 1216, batch: 2 });
+  scale.inputs[0].type = "LATENT";
+  assert.equal(dimensions(invert), null);
+});
+
+test("the last run's input fills in an unknown source until it changes or is edited", () => {
+  const app = window.comfyAPI.app.app;
+  app.graph = { id: "workflow" };
+  class Upscale {}
+  extension.beforeRegisterNodeDef(Upscale, { name: "TopazAPIImageUpscale", input: { required: { scale: ["INT", pricing] } } });
+  const source = node("Subgraph", { width: 64 });
+  const make = () => {
+    const upscale = Object.assign(new Upscale(), node("TopazAPIImageUpscale", {
+      model: "Bloom 2", scale: 2, output_width: 0, output_height: 0 }, { image: source }));
+    Object.assign(upscale, { id: "shared", size: [300, 300], computeSize: () => [300, 300], setSize() {} });
+    const widget = {};
+    let box;
+    upscale.addDOMWidget = (_, type, el) => { box = el; return widget; };
+    extension.nodeCreated(upscale);
+    for (const field of box.fields) {
+      field.value = "";
+      Object.defineProperty(field, "valueAsNumber", { get: () => field.value === "" ? NaN : Number(field.value) });
+    }
+    const read = () => { box.refresh(); return box.heading.textContent; };
+    return { upscale, widget, box, read, fields: () => box.fields.map(field => field.value) };
+  };
+  const { upscale, widget, box, read, fields } = make();
+  assert.match(read(), /^Manual  1 credit per/);
+  upscale.onExecuted({ text: ["report"], topaz_input: [[1024, 1024, 2]] });
+  assert.equal(box.heading.textContent, "Last run  Est. 6 credits");
+  assert.deepEqual(fields(), ["1024", "1024", "2"]);
+  assert.equal(widget.modelCosts()["Wonder 4"], "Last run  Est. 2 credits");
+  assert.equal(box.saving.textContent, "Use 2000 × 2000 for 4 credits");
+  // Switching workflow tabs recreates the node.
+  const again = make();
+  assert.equal(again.read(), "Last run  Est. 6 credits");
+  // A changed source clears the size. Changing it back restores what that source produced.
+  source.widgets[0].value = 128;
+  assert.match(read(), /output MP/);
+  assert.deepEqual(fields(), ["", "", ""]);
+  source.widgets[0].value = 64;
+  assert.equal(read(), "Last run  Est. 6 credits");
+  box.fields[2].value = "5";
+  box.edited = true;
+  assert.equal(read(), "Manual  Est. 15 credits");
+  upscale.onExecuted({ topaz_input: [[512, 512, 1], [512, 512, 1]] });
+  assert.equal(read(), "Last run  Est. 1 credit / image");
+  upscale.onExecuted({ topaz_input: [[512, 512, 1], [640, 512, 1]] });
+  assert.match(read(), /^Manual  1 credit per/);
+  upscale.onExecuted({ topaz_input: [[512, 512, 1]] });
+  upscale.onExecuted({ text: ["A server from before the update"] });
+  assert.equal(read(), "Last run  Est. 1 credit");
 });
 
 test("manual prices reject invalid dimensions and out-of-range scale", () => {

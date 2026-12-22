@@ -155,9 +155,16 @@ export function dimensions(node, seen = new Set()) {
 // Undefined means a setting is unknown. Null means only the source size is
 // missing, so a manual estimate is still possible. Match dimensions.py.
 function outputSize(node, source, config) {
-  const w = value(node, "output_width", 0);
-  const h = value(node, "output_height", 0);
-  if (![w, h].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+  let w = value(node, "output_width", 0);
+  let h = value(node, "output_height", 0);
+  const edge = value(node, "output_long_edge", 0);
+  if (![w, h, edge].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+  if (edge) {
+    if (w || h) return;
+    if (!positive(source?.w) || !positive(source?.h)) return null;
+    if (source.w >= source.h) w = edge;
+    else h = edge;
+  }
   if (w && h) return { w, h, custom: true };
   const scale = value(node, "scale");
   if (!w && !h && (!positive(scale) || scale > (config?.max ?? 6))) return;
@@ -168,6 +175,10 @@ function outputSize(node, source, config) {
 }
 
 export function estimate(node, source, config, model = value(node, "model")) {
+  if (value(node, "output_long_edge", 0) && (value(node, "output_width", 0) || value(node, "output_height", 0))) {
+    return { title: "Choose one size setting", warn: true, conflict: true,
+      detail: "Set output_long_edge, or output_width and output_height, but not both." };
+  }
   const rate = config.topaz_rates[model];
   const target = outputSize(node, source, config);
   if (!positive(rate) || target === undefined) {
@@ -203,10 +214,11 @@ export function estimate(node, source, config, model = value(node, "model")) {
 // Each image rounds up to a whole credit. A 1 MP image at 2× or 4× usually lands
 // just over a step, so trimming up to 5% per side can save a credit.
 export function cheaperSize(node, source, config) {
-  if (["model", "scale", "output_width", "output_height"].some(name => connected(node, name))) return null;
+  if (["model", "scale", "output_width", "output_height", "output_long_edge"].some(name => connected(node, name))) return null;
   const rate = config.topaz_rates[value(node, "model")];
   const target = outputSize(node, source, config);
-  const byHeight = !!value(node, "output_height", 0);
+  const byEdge = !!value(node, "output_long_edge", 0);
+  const byHeight = byEdge ? source?.h > source?.w : !!value(node, "output_height", 0);
   if (!positive(rate) || !target || !positive(source?.w) || !positive(source?.h)
       || (byHeight && value(node, "output_width", 0))
       || Math.max(target.w, target.h) > config.topaz_max_side || target.w * target.h > config.topaz_max_pixels) return null;
@@ -220,7 +232,7 @@ export function cheaperSize(node, source, config) {
   while (size * other() > limit) size--;
   if (size < start * 0.95 || size < along) return null;
   const [w, h] = byHeight ? [other(), size] : [size, other()];
-  return { side, size, w, h, each };
+  return { side: byEdge ? "output_long_edge" : side, size, w, h, each };
 }
 
 // DOM lifecycle covers graph switches, deletion and undo. Sampling just the visible
@@ -291,11 +303,11 @@ class CreditEstimate extends HTMLElement {
       result = { title: "Reading image size…", detail: "Waiting for Load Image", unavailable: true };
     }
     // With both output sizes set, only the batch size of an unknown source affects the price.
-    const batchOnly = linked && !source && !loading && !result.needsSource && !result.unavailable;
+    const batchOnly = linked && !source && !loading && !result.needsSource && !result.unavailable && !result.conflict;
     const manual = batchOnly || (linked && !!result.needsSource);
     // Reset a manual quote on rewiring or changes to the source's size controls.
     // This node's own sizes don't change its input, so they keep the entries.
-    const settings = source ? null : upstream?.widgets?.filter((w) => /^(width|height|output_width|output_height|batch_size|scale|scale_by|image)$/.test(w.name))
+    const settings = source ? null : upstream?.widgets?.filter((w) => /^(width|height|output_width|output_height|output_long_edge|batch_size|scale|scale_by|image)$/.test(w.name))
       .map((w) => w.value).filter((v) => typeof v === "number" || typeof v === "string");
     const sourceId = JSON.stringify([upstream?.id, linked, !source, settings]);
     if (sourceId !== this.upstreamId) {

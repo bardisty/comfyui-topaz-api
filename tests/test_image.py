@@ -325,6 +325,47 @@ def test_queue_check_uses_only_what_is_certain_before_the_image_arrives(monkeypa
             check(**bad)
 
 
+@pytest.mark.parametrize("source,edge,expected", [
+    ((1280, 720), 2048, (2048, 1152)), ((720, 1280), 2048, (1152, 2048)), ((1000, 1000), 1500, (1500, 1500)),
+    ((1201, 800), 600, (600, 400)),
+])
+def test_long_edge_keeps_proportions_in_either_orientation(source, edge, expected):
+    width, height = image.long_edge_target(*source, 0, 0, edge)
+    assert image.plan_batch((1, source[1], source[0], 3), "Wonder 4", 1, 0, width, height)[:2] == expected
+
+
+def test_long_edge_overrides_scale_and_is_saved_as_chosen(mock_batch, monkeypatch):
+    def run(**options):
+        return json.loads(asyncio.run(image.TopazImageUpscale.execute(Batch(1), {"model": "Wonder 4"}, 6, **options))[2])
+
+    # The 6 × 4 test image is landscape.
+    assert run(output_long_edge=15)["requested"] == dict(width=15, height=10)
+    fields = mock_batch.await_args.args[2]
+    assert (fields["output_width"], fields["output_height"]) == ("15", "10") and "output_long_edge" not in fields
+    assert history.entries(history.owner("test-key", "default"))[0]["settings"] == dict(output_long_edge=15)
+    # The same size reached another way is the same job.
+    assert run(output_width=15)["items"][0]["reused"]
+    for options in (dict(output_width=15), dict(output_height=10)):
+        with pytest.raises(ValueError, match="not both"):
+            run(output_long_edge=15, **options)
+        with pytest.raises(ValueError, match="not both"):
+            image.TopazImageUpscale.validate_inputs(output_long_edge=15, **options)
+    with pytest.raises(ValueError, match="between 0 and 32,000"):
+        image.TopazImageUpscale.validate_inputs(output_long_edge=32001)
+    assert image.TopazImageUpscale.validate_inputs(output_long_edge=None, output_width=15)
+    for bad in (-1, 1.5, True, "50"):
+        with pytest.raises(ValueError, match="whole number"):
+            run(output_long_edge=bad)
+
+
+def test_long_edge_stays_last_so_saved_widget_positions_still_match():
+    image.io.Schema.reset_mock()
+    image.io.Int.Input.reset_mock()
+    image.TopazImageUpscale.define_schema()
+    assert image.io.Int.Input.call_args_list[-1].args == ("output_long_edge",)
+    assert image.io.Schema.call_args.kwargs["inputs"][-1] is image.io.Int.Input.return_value
+
+
 def test_history_keeps_the_node_settings_but_only_notes_a_prompt(mock_batch, _history_directory):
     def run(model, **options):
         asyncio.run(image.TopazImageUpscale.execute(Batch(1), model, 2, **options))

@@ -464,6 +464,8 @@ At execution, the node checks actual input dimensions and the full batch count, 
 
 </details>
 
+**A slightly smaller image can cost a credit less.** A 1024 × 1024 image at 2× is 4.19 MP, just over a step for several models. With Bloom 2, 2000 × 2000 costs 2 credits instead of 3. If trimming up to 5% per side saves a credit, the node offers a button that sets `output_width` or `output_height` for you.
+
 The node transfers **8-bit RGB PNGs** and handles [transparency](#keeping-transparency) locally. Output is limited to 32,000 pixels per side and 256 MP, or less if Pillow's image safety limit is lower (about 179 MP by default). The node keeps the delivered pixels and flags any size difference in the report. All images in an output batch must have matching dimensions.
 
 ### Video Upscale

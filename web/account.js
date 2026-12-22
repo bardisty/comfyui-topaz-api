@@ -7,6 +7,8 @@ const label = "Check API key & balance";
 
 const messages = {
   missing: ["No API key found", "Put your key in topaz_api_key.txt in the ComfyUI user folder, or set TOPAZ_API_KEY and restart ComfyUI."],
+  misnamed: ["Rename the key file", "Its name must be exactly topaz_api_key.txt. Windows can hide a second .txt. Turn on file name extensions in Explorer to see it."],
+  misplaced: ["Move the key file", "topaz_api_key.txt is inside the default folder. Move it up one folder. ComfyUI can serve files in default to browsers."],
   unreadable: ["Cannot read the key file", "Check file permissions and save topaz_api_key.txt as UTF-8."],
   malformed: ["Check the key format", "Use just the key on a single line, without spaces or a label."],
   rejected: ["Topaz rejected the key", "Check for a copying error or a revoked key. Replace it on the ComfyUI host."],

@@ -199,7 +199,7 @@ Use **Test clip** to check a difficult shot before paying for the whole video. P
 1. Open the [test render workflow](example_workflows/video-test-render.json) and choose a video at least five seconds long. Check that `render_range` is **Test clip** and `estimate_only` is **on**. If either control is missing, update the pack first.
 2. Run the workflow. The example starts at **2 seconds** and takes **3 seconds** of footage. ComfyUI prepares that section locally and asks Topaz for a quote. **Estimate credits** is disabled because the clip needs to be encoded first.
 3. For a paid test, set `max_credits`, turn **`estimate_only` off** and run again. Preview the result on the node or look for `topaz_test_00001_.mp4` in the video output folder.
-4. **Turn `estimate_only` back on before switching to Full video.** Get a new quote and check your limit. The full render is a separate job.
+4. **Turn `estimate_only` back on before switching to Full video.** Get a new quote and check your limit. The full render is a separate job. The node warns you if you switch back with `estimate_only` off.
 
 <img src="docs/images/video-test-render.png" width="430" alt="Test clip starts at 2 seconds and lasts 3 seconds. Video info shows 192 source frames and 72 expected frames at 24 fps. Estimate only is on.">
 
@@ -240,7 +240,7 @@ Use the `audio` menu on **Video Upscale**. A clip without an audio track stays s
 
 | Action | What happens |
 | --- | --- |
-| **Estimate credits** | Requests a **Full video** quote for an MP4 connected directly from **Load Video**. Uses the original file size before rotation or audio removal. No workflow runs. Changing the file or settings clears the quote. |
+| **Estimate credits** | Requests a **Full video** quote for an MP4 connected directly from **Load Video**. Uses the original file size before rotation or audio removal. No workflow runs. Changing the file or settings clears the quote. Changing `max_credits` keeps it, and **Set max_credits to…** copies the top of the range. |
 | **Run** with `estimate_only` on | Uses the actual `VIDEO` input, connected settings and exact upload size after any conversion or audio removal. Returns the estimate through `report` and skips nodes that need this node's video output. Upstream and independent nodes can still run and incur costs. |
 | **Run** with `estimate_only` off | Checks for a [matching job](#duplicate-job-protection). For a new job, requests a fresh estimate and checks `max_credits` before accepting. This is the default for new nodes and existing workflows. |
 
@@ -433,7 +433,7 @@ Under advanced inputs, set `slowmo` to **2** to double the clip's duration, or t
 | `encoder` | H.265 10-bit (default), H.265 8-bit, H.264, and AV1 10-bit produce MP4 files. ProRes 422 HQ produces a MOV. |
 | `audio` | [Copy, convert or remove audio](#video-audio). Choose **Remove** to strip audio before upload. |
 | `compression` | Low, Mid, or High for MP4 output. Low gives the largest file and best quality. This is separate from the Precision slider that repairs compression artifacts. |
-| `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. |
+| `filename_prefix` | Path and filename under ComfyUI's output folder. The default `video/topaz` produces names such as `video/topaz_00001_.mp4`. Add `%year%`, `%month%`, `%day%`, `%width%` or `%height%` to fill in the date or output size. Video Upscale checks the path before it asks for a paid render. |
 | `render_range` | **Full video** (default) processes the connected input. **Test clip** shows `start_seconds` and `duration_seconds` and adds `_test` to the filename prefix. |
 | `upload_crf` | Advanced. H.264 quality for test clips, rotated, trimmed or cropped sources, generated videos and other conversions to MP4. Lower values preserve more detail. The default is 10. Audio removal alone does not re-encode the video track. |
 | `render_version` | Advanced. Leave at **0** to [reuse matching jobs](#duplicate-job-protection). Choose an unused number for another paid render. |
@@ -453,16 +453,18 @@ Topaz [prices images](https://developer.topazlabs.com/getting-started/model-pric
 | Standard Max, Recover 3, Redefine | 4 MP | 2 credits | 5 credits |
 | Bloom 2, Bloom 1 Realism, Bloom 1 Creative | 2 MP | 3 credits | 9 credits |
 
-**`max_credits` stops the upload if the estimated batch cost exceeds your limit.** Its default of **0** disables the check. ComfyUI processes a list one item at a time, so each item gets its own limit. The estimate can't guarantee a final charge.
+**`max_credits` stops the upload if the estimated batch cost exceeds your limit.** Its default of **0** disables the check. ComfyUI runs the node once for each item in a list, so each item gets its own limit. Up to four image items or two videos run at a time, and **Stop** cancels the ones still waiting without a charge. The estimate can't guarantee a final charge.
 
 <details>
 <summary>How the estimate works with connections, batches and retries</summary>
 
-The estimate reads dimensions from **Load Image** and common workflows such as **Empty Latent Image → KSampler → VAE Decode**. If both output dimensions are set, the node can estimate credits even when the source size is unknown. When the batch size is unknown, it shows credits per image. If prompted, enter the input width, height and optional batch size under **Manual**. These values only affect the estimate and aren't saved. A connected model or size input can defer the estimate until execution.
+The estimate reads dimensions from **Load Image** and common workflows such as **Empty Latent Image → KSampler → VAE Decode**. If both output dimensions are set, the node can estimate credits even when the source size is unknown. When the batch size is unknown, it shows credits per image. If prompted, enter the input width, height and optional batch size under **Manual**. With both output dimensions set, it only asks for the batch size. These values only affect the estimate and aren't saved. A connected model or size input can defer the estimate until execution.
 
 At execution, the node checks actual input dimensions and the full batch count, including reused jobs. If Topaz reports a different cost, the report warns you and the node checks the remaining budget before submitting another image.
 
 </details>
+
+**A slightly smaller image can cost a credit less.** A 1024 × 1024 image at 2× is 4.19 MP, just over a step for several models. With Bloom 2, 2000 × 2000 costs 2 credits instead of 3. If trimming up to 5% per side saves a credit, the node offers a button that sets `output_width` or `output_height` for you.
 
 The node transfers **8-bit RGB PNGs** and handles [transparency](#keeping-transparency) locally. Output is limited to 32,000 pixels per side and 256 MP, or less if Pillow's image safety limit is lower (about 179 MP by default). The node keeps the delivered pixels and flags any size difference in the report. All images in an output batch must have matching dimensions.
 
@@ -608,7 +610,7 @@ The recent list keeps up to 20 request IDs with timestamps and output dimensions
 | Problem | What to check |
 | --- | --- |
 | I can't find the nodes | Check the [Manager install notes](#comfyui-manager), restart ComfyUI, refresh the page and search for `own key`. Check the startup log for import errors. |
-| My key is missing or rejected | [Check the key source](#check-your-key-and-balance). Save just the key on one line in a UTF-8 file. Check for an extra `.txt` extension. If `TOPAZ_API_KEY` is set, changing the file has no effect. Restart ComfyUI after editing the environment variable. |
+| My key is missing or rejected | [Check the key source](#check-your-key-and-balance). Save just the key on one line in a UTF-8 file. The check also spots a file with an extra `.txt` or one saved inside `default/`. If `TOPAZ_API_KEY` is set, changing the file has no effect. Restart ComfyUI after editing the environment variable. |
 | The check timed out or Topaz is unavailable | The check couldn't verify the key. Check the host's connection and try **Refresh** later. |
 | I see an estimate but the job fails | The image estimate runs locally. Use [Check API key & balance](#check-your-key-and-balance) to verify the key and compare the estimate with available credits. |
 | The image estimate is missing or says “per image” | Check the input connection. Use **Manual** if offered, or run with [`estimate_only` on](#image-credit-estimates) to check the actual batch. |

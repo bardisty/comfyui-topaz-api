@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from topaz_api import comfy_entrypoint, duplicates, history, image
+from topaz_api import client, comfy_entrypoint, duplicates, history, image
 
 
 def test_guide_covers_every_priced_image_model_once():
@@ -262,6 +262,61 @@ def run_batch(limit=0, model="Wonder 4", size=2):
     return asyncio.run(image.TopazImageUpscale.execute(Batch(size), {"model": model}, 2, limit))
 
 
+def test_list_items_take_turns(mock_batch, monkeypatch):
+    # ComfyUI starts the node for every list item without waiting for the previous one.
+    submitted = []
+
+    async def submit(api, endpoint, fields, data):
+        submitted.append(f"job-{len(submitted)}")
+        return submitted[-1]
+
+    async def run():
+        release = asyncio.Event()
+
+        async def download(api, storage, pid):
+            await release.wait()
+            return np.zeros((8, 12, 3), dtype=np.uint8)
+
+        monkeypatch.setattr(image, "_submit", submit)
+        monkeypatch.setattr(image, "_download", download)
+        jobs = [asyncio.ensure_future(image.TopazImageUpscale.execute(Batch(1), {"model": "Wonder 4"}, 2, render_version=i))
+                for i in range(10)]
+        while len(submitted) < client.JOB_SLOTS["image"]:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.5)
+        assert len(submitted) == 4
+        release.set()
+        return await asyncio.gather(*jobs)
+
+    ids = [json.loads(data)["items"][0]["id"] for _, _, data in asyncio.run(run())]
+    assert set(ids[:4]) == set(submitted[:4]) and sorted(ids) == sorted(submitted) and len(ids) == 10
+    assert not client._slots["image"]
+
+
+def test_stop_drops_list_items_that_are_still_waiting(mock_batch, monkeypatch):
+    stopped = False
+
+    async def poll(*args, **kwargs):
+        nonlocal stopped
+        stopped = True
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(image, "_poll", poll)
+    monkeypatch.setattr(image, "_cancel", AsyncMock())
+    monkeypatch.setattr(image.comfy.model_management, "processing_interrupted", lambda: stopped)
+    interrupted = image.comfy.model_management.InterruptProcessingException
+
+    async def run():
+        jobs = [asyncio.ensure_future(image.TopazImageUpscale.execute(Batch(1), {"model": "Wonder 4"}, 2, render_version=i))
+                for i in range(10)]
+        await asyncio.wait(jobs)
+        return [type(job.exception()) for job in jobs]
+
+    assert asyncio.run(run()) == [interrupted] * 10
+    assert 1 <= mock_batch.await_count <= client.JOB_SLOTS["image"]
+    assert not client._slots["image"]
+
+
 def test_new_models_keep_separate_jobs_and_history_names(mock_batch):
     def run(strength, **extra):
         model = {"model": "Recover 3", "enhancement_strength": strength, **extra}
@@ -505,6 +560,31 @@ def test_concurrent_submissions_share_only_confirmed_ids(monkeypatch, pid):
                 assert not job.id
 
     asyncio.run(run())
+
+
+def test_refusals_say_what_to_do_and_only_offer_recovery_for_submitted_images(mock_batch):
+    def refuse(code):
+        return image.TopazHTTPError("POST", "/image/v1/enhance/async", code, '{"message": "RAW"}')
+
+    mock_batch.side_effect = refuse(401)
+    with pytest.raises(RuntimeError) as error:
+        run_batch()
+    text = str(error.value)
+    assert "Check API key & balance" in text and "HTTP 401" in text and "Nothing was submitted" in text
+    assert not any(word in text for word in ("RAW", "Process IDs", "Retrieve Image", "dashboard"))
+    mock_batch.side_effect = ["one", refuse(402)]
+    with pytest.raises(RuntimeError) as error:
+        run_batch(size=5, model="Bloom 2")
+    text = str(error.value)
+    assert "Add credits" in text and "Process IDs: one. Completed: 1" in text
+    assert "reuses the finished ones" in text and "About 4 credits needed for 4 images." in text
+    assert "dashboard" not in text
+    mock_batch.side_effect = refuse(422)
+    with pytest.raises(RuntimeError, match="RAW"):
+        run_batch(size=1, model="Standard 2")
+    mock_batch.side_effect = RuntimeError("Topaz submission could not be confirmed.")
+    with pytest.raises(RuntimeError, match="No process ID confirmed"):
+        run_batch(size=1, model="Recover 3")
 
 
 def test_cost_drift_stops_before_next_submission(mock_batch):

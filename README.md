@@ -141,6 +141,8 @@ To hide the account balance, set `TOPAZ_API_HIDE_BALANCE=1` on the host. To disa
 
 Use an integer `scale` from **1** to **6**. A scale of **1** enhances at the original size. The default of **2** doubles each dimension. For a specific size in pixels, set [custom output dimensions](#custom-output-dimensions).
 
+**While it runs**, the node shows the current step and how long it has taken, such as `Image 3 of 8. Processing at Topaz`. A list shows one line for each running item.
+
 **Compare your result.** In Nodes 2.0, add ComfyUI's built-in [Compare Images](https://github.com/Comfy-Org/embedded-docs/blob/main/comfyui_embedded_docs/docs/ImageCompare/en.md). Connect the original image to `image_a` and the upscaled image to `image_b`, then drag the slider. To compare an existing result without submitting another upscale, use **Load Image** or **Retrieve Image** for the second input in a separate workflow.
 
 <details>
@@ -189,6 +191,8 @@ New nodes and older workflows default to `estimate_only` **off**. A paid run che
 2. Select **Proteus** in the model menu, or click [**Help me choose a model**](#models) → **Clean up everyday footage** → **Apply model**. Choose **2x source** and leave `parameters` on **Auto** and `interpolation` **off**. A new node starts with **Starlight 2.7** and **4K (2160p)**.
 3. Compare **Source** and **Expected** in [Video info](#video-info). You can [set a custom size](#custom-output-dimensions) and [choose what happens to the audio](#video-audio). Click **Estimate credits** for a directly connected MP4. For other sources, turn on **`estimate_only`** and run the workflow.
 4. Set **`max_credits`** to your budget for one clip. For a paid render, turn **`estimate_only` off** and run once. Preview the result on the node or open `ComfyUI/output/video/`. The node passes the saved file to its `video` output without re-encoding it.
+
+**While it runs**, both video nodes show the current step, the time spent on it and a percentage when one is available. Steps include converting the file, uploading, waiting in Topaz's queue, processing and downloading. The timer keeps counting while Topaz is quiet, so a long queue doesn't look like a frozen node.
 
 **If the run stops, keep the request ID.** Video Upscale logs the ID before asking Topaz to reserve credits. After acceptance, the ID and **Review cancellation…** appear on the node, including inside a subgraph. Once processing starts, [Retrieve Video](#recovering-video-jobs) can finish the download without starting another render.
 
@@ -490,7 +494,7 @@ For a shorter test, **5 seconds at 24 fps** gives 120 frames. Both Starlight mod
 
 **You don't need to split the clip.** Video Upscale streams the MP4 to the [upload URLs Topaz provides](https://developer.topazlabs.com/reference/video/accept-request/accept-and-upload-video-request). For example, if Topaz returns three URLs for a 1.2 GB file, the node sends 500 MB, 500 MB and 200 MB in order. A short clip over 500 MB can still use a single URL.
 
-During upload, the progress bar tracks bytes sent. If a connection drops or storage returns a temporary error, the node retries only the affected part, up to three attempts in the same run. The ComfyUI log shows the request ID and part number.
+During upload, the progress bar tracks bytes sent and the node shows the part number. If a connection drops or storage returns a temporary error, the node retries only the affected part, up to three attempts in the same run. The ComfyUI log shows the request ID and part number.
 
 ## Duplicate job protection
 

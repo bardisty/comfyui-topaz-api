@@ -14,7 +14,7 @@ import comfy.model_management
 import comfy.utils
 from comfy_api.latest import io
 
-from . import duplicates, history, metadata
+from . import duplicates, history, live, metadata
 from .client import TopazHTTPError, _https, _interruptible, _interrupted, _json, api_key, job_slot
 from .dimensions import custom_size, size_inputs
 from .image_models import MODEL_GUIDE, MP_PER_CREDIT, model_options, request_fields
@@ -168,6 +168,9 @@ async def _poll(session, process_id, progress, index, remaining=None, entry=None
         if remaining is not None and cost is not None and cost > remaining:
             raise _StopJob(f"Topaz quotes {cost} credits with only {remaining} left under max_credits.")
         percent = status.get("progress")
+        waiting = normalized in ("pending", "queued")
+        # Some models report 0 until they finish, which would look stuck.
+        live.step("Queued at Topaz" if waiting else "Processing at Topaz", None if waiting else percent or None)
         if isinstance(percent, (int, float)):
             progress.update_absolute(index * 100 + int(max(0, min(percent, 99))))
         await asyncio.sleep(2)
@@ -226,6 +229,7 @@ async def _fetch_png(session, url):
 
 
 async def _download(api, storage, pid):
+    live.step("Downloading the result")
     for attempt in range(3):
         _check_interrupt()
         result = await _json(api, "GET", f"{API}/download/{pid}", retry_get=True, required_field="download_url")
@@ -337,6 +341,7 @@ class TopazImageUpscale(io.ComfyNode):
         )
 
     @classmethod
+    @live.tracked
     async def execute(cls, image, model, scale, max_credits=0, output_width=0, output_height=0,
                       crop_to_fill=False, mask=None, render_version=0, estimate_only=False) -> io.NodeOutput:
         started = time.monotonic()
@@ -376,6 +381,7 @@ class TopazImageUpscale(io.ComfyNode):
             for index, frame in enumerate(image):
                 try:
                     _check_interrupt()
+                    live.label(f"Image {index + 1} of {batch}. " if batch > 1 else "")
                     data = _png(frame, None if alpha is None else alpha[index])
                     token = duplicates.image_fingerprint(key, render_version, endpoint, fields, index, data)
                     async with duplicates.claim(key, "image", token, _check_interrupt, snapshot=snapshot) as job:
@@ -383,6 +389,7 @@ class TopazImageUpscale(io.ComfyNode):
                         if new:
                             if max_credits and used + each > max_credits:
                                 raise ValueError("Topaz reported higher costs. Stopping before exceeding max_credits.")
+                            live.step("Uploading")
                             job.remember(await _submit(api, endpoint, fields, data))
                         elif not valid_process_id(job.id):
                             raise RuntimeError("Invalid matching process ID in Topaz job history. Check the original job.")
@@ -508,6 +515,7 @@ class TopazRetrieveImage(io.ComfyNode):
         )
 
     @classmethod
+    @live.tracked
     async def execute(cls, process_id, mask=None, crop_to_fill=False) -> io.NodeOutput:
         import torch
 
@@ -526,6 +534,7 @@ class TopazRetrieveImage(io.ComfyNode):
         async with _sessions(key) as (api, storage):
             for index, pid in enumerate(ids):
                 _check_interrupt()
+                live.label(f"Image {index + 1} of {len(ids)}. " if len(ids) > 1 else "")
                 # Repeated frames keep their position. Download and count each original job once.
                 if pid in positions:
                     items.append(items[positions[pid]])

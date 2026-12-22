@@ -39,6 +39,10 @@ class Node {
   computeSize() { return [400, 100 + this.widgets[0].options.getMinHeight()]; }
 }
 await extension.beforeRegisterNodeDef(Node, { name: "TopazAPIImageUpscale" });
+const panel = node => node.widgets[0].box.children[0];
+const reportText = node => panel(node).children[1];
+const steps = node => panel(node).children[0].hidden ? [] : panel(node).children[0].children
+  .filter(row => !row.hidden).map(row => row.children.map(cell => cell.textContent));
 
 test("reports preserve raw text, blank lines and literal markup, highlighting only warnings", () => {
   const node = new Node();
@@ -50,7 +54,7 @@ test("reports preserve raw text, blank lines and literal markup, highlighting on
   assert.equal(widget.options.serialize, false);
   assert.equal(widget.options.getValue(), lines.join("\n"));
   assert.equal(widget.box["aria-label"], "Topaz job report");
-  const text = widget.box.children[0].children[0];
+  const text = reportText(node);
   assert.equal(text["aria-live"], "polite");
   assert.equal(text.children.length, lines.length);
   assert.equal(text.children[0].textContent, lines[0]);
@@ -98,7 +102,7 @@ test("the running video report offers cancellation until the final report on Nod
   videoRequest({ detail: { ...detail, workflow_id: "workflow" } });
   const [{ box, options }] = node.widgets;
   const [body] = box.children;
-  const [text] = body.children;
+  const text = reportText(node);
   body.offsetHeight = 150;
   body.resize();
   assert.equal(options.getMinHeight(), 150);
@@ -122,14 +126,89 @@ test("a failed or stopped run replaces the waiting message and keeps its request
   events.execution_error({ detail: { prompt_id: "first", node_id: "1", exception_message: "Topaz request job-1. Job failed.\n" } });
   assert.match(text(nodes[0]), /^WARNING Topaz request job-1\. Job failed\.\nCheck the job in Job history/);
   assert.match(text(nodes[1]), /^This run stopped before the video was saved\.\nTopaz request job-2/);
-  assert.equal(nodes[1].widgets[0].box.children[0].children[0].children.at(-1).textContent, "Review cancellation…");
+  assert.equal(reportText(nodes[1]).children.at(-1).textContent, "Review cancellation…");
   assert.match(text(nodes[2]), /Stop ends the local wait/);
   nodes[2].onExecuted({ text: ["Saved"] });
+  events.executed({ detail: { prompt_id: "second", node: "3" } });
   events.execution_interrupted({ detail: { prompt_id: "second", node_id: "9" } });
   assert.equal(text(nodes[2]), "Saved");
   start(3, "third");
   events.execution_interrupted({ detail: { prompt_id: "third", node_id: "3" } });
   assert.match(text(nodes[2]), /^This run stopped/);
+});
+
+function running(ids, workflow = "active") {
+  const nodes = Object.fromEntries(Object.entries(ids).map(([id, comfyClass]) =>
+    [id, Object.assign(new Node(), { comfyClass: "TopazAPI" + comfyClass })]));
+  app.extensionManager.setting.get = () => false;
+  app.graph = { id: workflow, getNodeById: id => nodes[id] };
+  return nodes;
+}
+const step = (prompt_id, node_id, text, more = {}) =>
+  events["topaz-step"]({ detail: { prompt_id, node_id, workflow_id: "active", item: 0, text, percent: null, ...more } });
+
+test("the current step replaces the last report and counts the time since it started", t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 1000 });
+  const { 8: node } = running({ 8: "ImageUpscale" });
+  node.onExecuted({ text: ["Previous run"] });
+  step("steps", "8", "Image 1 of 2. Queued at Topaz");
+  assert.equal(reportText(node).hidden, true);
+  assert.equal(node.widgets[0].options.getValue(), "");
+  t.mock.timers.tick(65000);
+  assert.deepEqual(steps(node), [["Image 1 of 2. Queued at Topaz", "1:05"]]);
+  step("steps", "8", "Image 1 of 2. Processing at Topaz", { percent: 10 });
+  t.mock.timers.tick(3000);
+  step("steps", "8", "Image 1 of 2. Processing at Topaz", { percent: 40 });
+  assert.deepEqual(steps(node), [["Image 1 of 2. Processing at Topaz", "40%   0:03"]]);
+  t.mock.timers.tick(3600000);
+  assert.match(steps(node)[0][1], /1:00:03/);
+  step("steps", "8", "");
+  assert.equal(steps(node).length, 1); // stays until the report arrives
+  node.onExecuted({ text: ["Done"] });
+  events.executed({ detail: { prompt_id: "steps", node: "8" } });
+  t.mock.timers.tick(5000);
+  assert.deepEqual(steps(node), []);
+  assert.equal(reportText(node).hidden, false);
+  assert.equal(node.widgets[0].options.getValue(), "Done");
+});
+
+test("list items get a line each and waiting items share one", t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 0 });
+  const { 4: node } = running({ 4: "ImageUpscale" });
+  step("list", "4", "Uploading");
+  step("list", "4", "Processing at Topaz", { item: 1, percent: 5 });
+  for (const item of [2, 3, 4]) step("list", "4", "Waiting for other Topaz jobs to finish", { item, waiting: true });
+  assert.deepEqual(steps(node).map(([name]) => name), ["Item 1. Uploading", "Item 2. Processing at Topaz",
+    "3 items waiting for other Topaz jobs to finish"]);
+  step("list", "4", "", { item: 0 });
+  step("list", "4", "Uploading", { item: 2 });
+  step("list", "4", "Uploading", { item: 3 });
+  assert.deepEqual(steps(node).map(([name]) => name), ["Item 2. Processing at Topaz", "Item 3. Uploading", "Item 4. Uploading",
+    "Item 5. Waiting for other Topaz jobs to finish"]);
+  events.execution_interrupted({ detail: { prompt_id: "list", node_id: "4" } });
+  assert.deepEqual(steps(node), []);
+  assert.match(node.widgets[0].options.getValue(), /^This run stopped before the image was finished\.\nCheck Job history/);
+});
+
+test("a running job returns with its request after switching workflow tabs", t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: 0 });
+  const other = running({ 6: "VideoUpscale" }, "other")[6];
+  step("tabs", "6", "Uploading", { percent: 20 });
+  videoRequest({ detail: { prompt_id: "tabs", node_id: "6", workflow_id: "active", request_id: "job-6" } });
+  assert.equal(other.widgets.length, 0);
+  t.mock.timers.tick(4000);
+  const { 6: node } = running({ 6: "VideoUpscale" });
+  extension.afterConfigureGraph();
+  assert.match(node.widgets[0].options.getValue(), /Topaz request job-6/);
+  assert.deepEqual(steps(node), [["Uploading", "20%   0:04"]]);
+  events.reconnecting();
+  assert.deepEqual(steps(node), []);
+  assert.match(node.widgets[0].options.getValue(), /Topaz request job-6/);
+  step("tabs", "6", "Processing at Topaz");
+  assert.equal(steps(node).length, 1);
+  events.execution_success({ detail: { prompt_id: "tabs" } });
+  events.execution_error({ detail: { prompt_id: "tabs", node_id: "6", exception_message: "too late" } });
+  assert.doesNotMatch(node.widgets[0].options.getValue(), /too late/);
 });
 
 for (const modern of [false, true]) {
@@ -153,9 +232,9 @@ for (const modern of [false, true]) {
     for (const [path, node] of [["4:2", left], ["5:7:2", nested], ["5:2", right], [2, root]]) {
       assert.equal(node.widgets.length, 0);
       send(path);
-      const [{ box, options }] = node.widgets;
+      const [{ options }] = node.widgets;
       assert.ok(options.getValue().includes("job-" + path));
-      assert.equal(box.children[0].children[0].children.at(-1).textContent, "Review cancellation…");
+      assert.equal(reportText(node).children.at(-1).textContent, "Review cancellation…");
     }
   });
 }

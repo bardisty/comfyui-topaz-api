@@ -12,7 +12,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from topaz_api import client, comfy_entrypoint, duplicates, history, image
+from topaz_api import client, comfy_entrypoint, duplicates, history, image, live
+
+POLL = image._poll
 
 
 def test_guide_covers_every_priced_image_model_once():
@@ -291,6 +293,19 @@ def test_list_items_take_turns(mock_batch, monkeypatch):
     ids = [json.loads(data)["items"][0]["id"] for _, _, data in asyncio.run(run())]
     assert set(ids[:4]) == set(submitted[:4]) and sorted(ids) == sorted(submitted) and len(ids) == 10
     assert not client._slots["image"]
+
+
+def test_batch_steps_name_the_image_and_end_with_the_run(monkeypatch, mock_batch):
+    seen = []
+    monkeypatch.setattr(live, "send", lambda event, data: seen.append((data["text"], data.get("percent"))))
+    poll = [{"status": "Pending"}, {"status": "Processing", "progress": 0}, {"status": "Processing", "progress": 55}, {"status": "Completed", "credits": 1}] * 2
+    monkeypatch.setattr(image, "_json", AsyncMock(side_effect=poll))
+    monkeypatch.setattr(image, "_poll", POLL)
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    run_batch()
+    assert seen == [(f"Image {i} of 2. {text}", percent) for i in (1, 2) for text, percent in (
+        ("Uploading", None), ("Queued at Topaz", None), ("Processing at Topaz", None),
+        ("Processing at Topaz", 55))] + [("", None)]
 
 
 def test_stop_drops_list_items_that_are_still_waiting(mock_batch, monkeypatch):

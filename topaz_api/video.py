@@ -13,7 +13,7 @@ import comfy.model_management
 import folder_paths
 from comfy_api.latest import Input, InputImpl, Types, io, ui
 
-from . import duplicates, history, metadata, video_audio, video_clips, video_jobs, video_upload
+from . import duplicates, history, live, metadata, video_audio, video_clips, video_jobs, video_upload
 from .account import credit_balance
 from .client import TopazHTTPError, _interruptible, _interrupted, _json, api_key, job_slot
 from .dimensions import OutputSizeError, custom_size, size_inputs
@@ -570,6 +570,7 @@ class TopazVideoUpscale(io.ComfyNode):
         return float("nan") if estimate_only else None
 
     @classmethod
+    @live.tracked
     async def execute(cls, video: Input.Video, model, resolution, interpolation, encoder, compression, filename_prefix,
                       upload_crf=10, max_credits=0, estimate_only=False, output_width=0, output_height=0,
                       audio="Copy", render_version=0, **range_inputs) -> io.NodeOutput:
@@ -600,11 +601,13 @@ class TopazVideoUpscale(io.ComfyNode):
         with tempfile.TemporaryDirectory(prefix="topaz_", dir=folder_paths.get_temp_directory(),
                                          ignore_cleanup_errors=True) as workdir:
             if clip:
+                live.step("Preparing the test clip in ComfyUI")
                 src_path = await asyncio.to_thread(video_clips.encode, video, aligned, workdir, upload_crf)
                 converted = True
             else:
                 src_path, converted = await asyncio.to_thread(cls._upload_file, video, workdir, upload_crf)
             if audio == "Remove":
+                live.step("Removing the audio in ComfyUI")
                 src_path = await video_audio.remove(src_path, workdir)
             if converted:
                 src_w, src_h, fps, frames = await asyncio.to_thread(video_clips.inspect, src_path, aligned, fps)
@@ -627,6 +630,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 filename_prefix += "_test"
             async with _api_session(key) as s:
                 if estimate_only:
+                    live.step("Getting a quote")
                     from comfy_execution.graph import ExecutionBlocker
                     report, cost = await estimate_report(s, body, max_credits, include_input=True, source_audio=source_audio)
                     if clip:
@@ -646,6 +650,7 @@ class TopazVideoUpscale(io.ComfyNode):
                     if _interrupted():
                         raise comfy.model_management.InterruptProcessingException("Stopped before submitting the video.")
 
+                live.step("Checking for a matching job")
                 token = await duplicates.video_fingerprint(key, render_version, body, src_path, original, check)
                 async with job_slot("video", check), duplicates.claim(key, "video", token, check) as job:
                     reused = bool(job.id)
@@ -656,6 +661,7 @@ class TopazVideoUpscale(io.ComfyNode):
                         entry = await history.record(key, "video", rid, new=False)
                     else:
                         # Only this request's own quote can authorize its paid acceptance.
+                        live.step("Getting a quote")
                         created = await _json(s, "POST", API + "/", json=body)
                         quote = credit_range(created)
                         warning = limit_warning(quote, max_credits)
@@ -750,6 +756,7 @@ class TopazVideoUpscale(io.ComfyNode):
                 # the same physical orientation regardless of the remote decoder.
                 if not video_clips.rotated_size(src):
                     return src, False
+        live.step("Converting the video in ComfyUI")
         path = os.path.join(workdir, "source.mp4")
         video.save_to(path, format=Types.VideoContainer.MP4, codec=Types.VideoCodec.H264, crf=crf)
         return path, True
@@ -777,6 +784,7 @@ class TopazRetrieveVideo(io.ComfyNode):
         )
 
     @classmethod
+    @live.tracked
     async def execute(cls, request_id, filename_prefix="video/topaz") -> io.NodeOutput:
         started = time.monotonic()
         rid = video_jobs.request_id(request_id)

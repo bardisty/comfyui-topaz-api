@@ -8,6 +8,7 @@ from yarl import URL
 
 import comfy.utils
 
+from . import live
 from .client import _https
 
 PART_BYTES = 500_000_000
@@ -91,6 +92,7 @@ async def upload(source, original, urls, rid, check):
         if percent > last:
             bar.update_absolute(percent)
             last = percent
+            live.step(step_text, percent)
 
     results = []
     timeout = aiohttp.ClientTimeout(total=None, sock_connect=60, sock_read=1800)
@@ -100,6 +102,8 @@ async def upload(source, original, urls, rid, check):
             offset = (number - 1) * step
             length = min(step, size - offset)
             label = f"part {number} of {count}"
+            step_text = f"Uploading {label}" if count > 1 else "Uploading"
+            live.step(step_text, last)
             logging.info("Topaz request %s: uploading %s (%d bytes)", rid, label, length)
             for attempt in range(3):
                 check()

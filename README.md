@@ -199,7 +199,7 @@ Use **Test clip** to check a difficult shot before paying for the whole video. P
 1. Open the [test render workflow](example_workflows/video-test-render.json) and choose a video at least five seconds long. Check that `render_range` is **Test clip** and `estimate_only` is **on**. If either control is missing, update the pack first.
 2. Run the workflow. The example starts at **2 seconds** and takes **3 seconds** of footage. ComfyUI prepares that section locally and asks Topaz for a quote. **Estimate credits** is disabled because the clip needs to be encoded first.
 3. For a paid test, set `max_credits`, turn **`estimate_only` off** and run again. Preview the result on the node or look for `topaz_test_00001_.mp4` in the video output folder.
-4. **Turn `estimate_only` back on before switching to Full video.** Get a new quote and check your limit. The full render is a separate job.
+4. **Turn `estimate_only` back on before switching to Full video.** Get a new quote and check your limit. The full render is a separate job. The node warns you if you switch back with `estimate_only` off.
 
 <img src="docs/images/video-test-render.png" width="430" alt="Test clip starts at 2 seconds and lasts 3 seconds. Video info shows 192 source frames and 72 expected frames at 24 fps. Estimate only is on.">
 

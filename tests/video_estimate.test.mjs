@@ -291,6 +291,39 @@ test("test clips clear full quotes and use local timing until queued with estima
   assert.equal(quotes, 1);
 });
 
+test("leaving a paid test clip warns about the full render until it is quoted or made an estimate", async () => {
+  const { node } = graph();
+  const range = { name: "render_range", value: "Full video" };
+  const estimateOnly = node.widgets.find(w => w.name === "estimate_only");
+  node.widgets.push(range);
+  api.fetchApi = async () => reply({ report: "Topaz estimate: 8 credits", cost: [8, 8] });
+  const box = new Box();
+  const warned = () => {
+    box.refresh();
+    return box.message.children.some(row => row.className === "warning" && row.textContent.includes("whole video"));
+  };
+  box.init(node);
+  assert.equal(warned(), false);
+  range.value = "Test clip";
+  assert.equal(warned(), false);
+  range.value = "Full video";
+  assert.equal(warned(), true);
+  estimateOnly.value = true;
+  assert.equal(warned(), false);
+  estimateOnly.value = false;
+  assert.equal(warned(), true);
+  await box.request();
+  assert.equal(warned(), false);
+  assert.match(box.message.textContent, /8 credits/);
+  estimateOnly.value = true;
+  box.refresh();
+  assert.match(box.message.textContent, /8 credits/);
+  range.value = "Test clip";
+  box.refresh();
+  range.value = "Full video";
+  assert.equal(warned(), false);
+});
+
 test("custom dimensions reach both previews, edits clear quotes and links defer to execution", async () => {
   const { node } = graph();
   const width = { name: "output_width", value: 1920 };

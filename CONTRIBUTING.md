@@ -23,7 +23,7 @@ CI runs these checks on every pull request:
 python -m pytest tests --hypothesis-profile=ci
 
 # Python syntax and undefined-name lint
-ruff check --select F,E9 __init__.py topaz_api tests .github/scripts
+ruff check --select F,E9 __init__.py topaz_api tests .github
 
 # Frontend ES module syntax
 for f in web/*.js; do cp "$f" "/tmp/$(basename "$f" .js).mjs" && node --check "/tmp/$(basename "$f" .js).mjs"; done
@@ -31,6 +31,12 @@ for f in web/*.js; do cp "$f" "/tmp/$(basename "$f" .js).mjs" && node --check "/
 # Frontend behavior (Node 22.12+)
 node --test tests/*.test.mjs
 ```
+
+CI runs the tests three times: with the newest packages on Linux and on Windows, and with the oldest versions the pack supports (Python 3.10, PyAV 17.1 and NumPy 1.25). When you raise one of these minimums, update [`ci.yml`](.github/workflows/ci.yml) or `pyproject.toml` with it.
+
+When a pull request changes the pack or its examples, CI also installs the package the Comfy Registry would get into real ComfyUI releases ([`comfyui-compat-tests.yml`](.github/workflows/comfyui-compat-tests.yml)): the newest one, with the frontend it pins and with the newest frontend, and the oldest one that `requires-comfyui` in `pyproject.toml` allows. The nodes have to register, the examples have to open with the settings saved in them, a free estimate has to run, and a paid job has to be refused without a key. The tests have no Topaz key and point `api.topazlabs.com` at the test machine itself, so they can't spend credits. [`comfyui-compat.yml`](.github/workflows/comfyui-compat.yml) runs them once a day too and keeps an issue open while they fail.
+
+The required `checks` job passes only when all of these do. Pin GitHub Actions to full commit SHAs with the release tag in a comment. Dependabot keeps them up to date.
 
 ## Node ids
 
@@ -44,7 +50,11 @@ Every node id starts with `TopazAPI`. `web/reports.js` shows the report box only
 
 ## Releases
 
-A release is its own pull request, titled `chore: release X.Y.Z`. It bumps `version` in `pyproject.toml` and adds a section for that version at the top of [CHANGELOG.md](CHANGELOG.md). A test fails while the version in `pyproject.toml` has no section, so the two always land together; `python .github/scripts/release_notes.py check` runs the same check on its own. Merging publishes to the Comfy Registry and creates the GitHub release ([`.github/workflows/release.yml`](.github/workflows/release.yml)). Its notes are the section, with GitHub's list of merged pull requests folded under it. To correct the notes later, edit the section in a pull request. Once it merges, the release page follows, for the current version only.
+A release is its own pull request, titled `chore: release X.Y.Z`. It bumps `version` in `pyproject.toml` and adds a section for that version at the top of [CHANGELOG.md](CHANGELOG.md). A test fails while the version in `pyproject.toml` has no section, so the two always land together; `python .github/scripts/release_notes.py check` runs the same check on its own. Merging runs all of CI on that commit. Only when it passes does [`release.yml`](.github/workflows/release.yml) publish to the Comfy Registry and create the GitHub release. The release's notes are the section, with GitHub's list of merged pull requests folded under it. To correct the notes later, edit the section in a pull request. Once it merges, the release page follows, for the current version only.
+
+If CI fails, nothing is released. Merge a fix, then run the Release workflow by hand from the Actions tab. When the failure comes from ComfyUI and not from this pack, choose "release without the ComfyUI tests" there. "Dry run" does everything except publish.
+
+Published releases are immutable: their tag and files can't change, and a deleted version number can't be used again. The title and notes stay editable. To add a cover image, edit the release on GitHub and drag the image onto the first line of the notes, instead of attaching it as a release file. Later updates from `CHANGELOG.md` keep it.
 
 Start the section with one plain-text paragraph of at most 500 characters. Lead with the main change and mention anything people have to do. The Comfy Registry shows it as the version's changelog, with only the first two lines in its version list, so leave out Markdown. Publishing sends this paragraph and a link to the GitHub release, and the check fails without it. Later edits update the GitHub release only. To correct a published Registry entry, update its changelog through the Registry API.
 

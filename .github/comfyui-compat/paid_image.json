@@ -1,0 +1,37 @@
+{
+ "1": {
+  "class_type": "EmptyImage",
+  "inputs": {
+   "width": 1024,
+   "height": 1024,
+   "batch_size": 3,
+   "color": 0
+  }
+ },
+ "2": {
+  "class_type": "TopazAPIImageUpscale",
+  "inputs": {
+   "image": [
+    "1",
+    0
+   ],
+   "model": "Wonder 4",
+   "scale": 4,
+   "max_credits": 5,
+   "output_width": 0,
+   "output_height": 0,
+   "crop_to_fill": false,
+   "render_version": 0,
+   "estimate_only": false
+  }
+ },
+ "3": {
+  "class_type": "PreviewImage",
+  "inputs": {
+   "images": [
+    "2",
+    0
+   ]
+  }
+ }
+}

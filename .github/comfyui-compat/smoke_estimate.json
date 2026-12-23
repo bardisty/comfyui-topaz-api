@@ -1,0 +1,57 @@
+{
+ "1": {
+  "class_type": "EmptyImage",
+  "inputs": {
+   "width": 1024,
+   "height": 1024,
+   "batch_size": 3,
+   "color": 0
+  }
+ },
+ "2": {
+  "class_type": "TopazAPIImageUpscale",
+  "inputs": {
+   "image": [
+    "1",
+    0
+   ],
+   "model": "Wonder 4",
+   "scale": 4,
+   "max_credits": 5,
+   "output_width": 0,
+   "output_height": 0,
+   "crop_to_fill": false,
+   "render_version": 0,
+   "estimate_only": true
+  }
+ },
+ "3": {
+  "class_type": "PreviewAny",
+  "inputs": {
+   "source": [
+    "2",
+    1
+   ]
+  }
+ },
+ "4": {
+  "class_type": "TopazAPIExtractMetadata",
+  "inputs": {
+   "metadata": [
+    "2",
+    2
+   ],
+   "field": "Estimated credits (max)",
+   "index": 0
+  }
+ },
+ "5": {
+  "class_type": "PreviewAny",
+  "inputs": {
+   "source": [
+    "4",
+    1
+   ]
+  }
+ }
+}

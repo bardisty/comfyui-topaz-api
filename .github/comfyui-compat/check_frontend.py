@@ -13,6 +13,7 @@ usage: python check_frontend.py --url http://127.0.0.1:8188 --pack-dir PATH --co
 """
 import argparse
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -41,6 +42,7 @@ class Run:
         self.fails = []
         self.errors = []
         self.warnings = []  # shown when a report goes missing
+        self.held = None  # the server's messages, while a job is being queued
 
     def fail(self, mode, msg):
         self.fails.append(f"[{mode}] {msg}")
@@ -58,8 +60,18 @@ class Run:
                 mine.append(text)
         return mine
 
+    def relay(self, socket):
+        """Pass the server's messages on to the page, except while self.held collects them."""
+        def on_message(message):
+            if self.held is None:
+                socket.send(message)
+            else:
+                self.held.append((socket, message))
+        socket.connect_to_server().on_message(on_message)
+
     def open(self, browser, mode):
         page = browser.new_page(viewport={"width": 1600, "height": 1000})
+        page.route_web_socket(re.compile(r"/ws(\?|$)"), self.relay)
 
         # Keep the test layout and notification preferences in this page without changing the server.
         def browser_settings(route):
@@ -191,6 +203,9 @@ class Run:
         return None
 
     def queue_current(self, page, mode, label, timeout):
+        # An estimate takes milliseconds. On a slow machine its result can reach the page before the server's answer to
+        # the queue request, and frontend 1.61 and newer drop the results of a job they don't know yet. Hold them back.
+        self.held = []
         res = page.evaluate(
             """async () => {
               // Queue the way the Run button does, so the frontend ties the job to the open workflow
@@ -209,6 +224,9 @@ class Run:
               if (thrown) return { id: null, errors: String(thrown?.message || thrown) + " " + JSON.stringify(thrown?.response ?? "") };
               return { id: answer?.prompt_id ?? null, errors: answer?.node_errors ?? (answer ? null : "the frontend did not queue the graph") };
             }""")
+        held, self.held = self.held, None
+        for socket, message in held:
+            socket.send(message)
         if not res.get("id") or (res.get("errors") and res["errors"] != {}):
             self.fail(mode, f"{label} was refused: {json.dumps(res['errors'])[:600]}")
             return None
@@ -227,7 +245,11 @@ class Run:
         report = self.fe.get("report_widget") or {}
         if not report.get("prefix"):
             return
-        texty = [nid for nid, o in entry.get("outputs", {}).items() if o.get("text")]
+        types = page.evaluate("() => Object.fromEntries(window.app.rootGraph.nodes.map(n => [n.id, n.type]))")
+        texty = [nid for nid, o in entry.get("outputs", {}).items()
+                 if o.get("text") and types.get(nid, "").startswith(report["prefix"])]
+        if not texty:
+            self.fail(mode, f"{label}: no {report['prefix']} node returned a report, so there was nothing to check")
         problems = page.evaluate(
             """({ids, report}) => {
               const out = [];
@@ -272,11 +294,15 @@ class Run:
                 print(f"  [{mode}] {text[:500]}")
 
     def run_examples(self, page, mode):
-        for name in self.fe.get("run_examples", []):
+        for item in self.fe.get("run_examples", []):
+            name = item["file"]
             wf = self.examples_dir / name
             page.evaluate("async ({d, n}) => { await window.app.loadGraphData(d, true, true, n); }",
                           {"d": json.loads(wf.read_text(encoding="utf-8")), "n": wf.stem})
             page.keyboard.press("Escape")
+            # ComfyUI doesn't send a cached node's report again, so change an input that doesn't matter
+            page.evaluate("({node, widget}) => { window.app.rootGraph.getNodeById(node).widgets.find(w => w.name === widget)"
+                          ".value = 1 + Math.floor(Math.random() * 0xfffffe); }", item["vary"])
             entry = self.queue_current(page, mode, name, 600)
             if entry:
                 self.check_reports_after_run(page, mode, name, entry)

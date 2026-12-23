@@ -20,6 +20,6 @@
       "TopazAPIImageUpscale": {"credit_estimate": "topaz_credit_estimate", "Help me choose a model": "button"},
       "TopazAPIVideoUpscale": {"video_estimate": "topaz_video_estimate", "Help me choose a model": "button"}
     },
-    "run_examples": ["image-estimate.json"]
+    "run_examples": [{"file": "image-estimate.json", "vary": {"node": 1, "widget": "color"}}]
   }
 }

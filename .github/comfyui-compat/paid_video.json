@@ -1,0 +1,37 @@
+{
+ "1": {
+  "class_type": "EmptyImage",
+  "inputs": {
+   "width": 640,
+   "height": 360,
+   "batch_size": 24,
+   "color": 0
+  }
+ },
+ "2": {
+  "class_type": "CreateVideo",
+  "inputs": {
+   "images": [
+    "1",
+    0
+   ],
+   "fps": 24.0
+  }
+ },
+ "3": {
+  "class_type": "TopazAPIVideoUpscale",
+  "inputs": {
+   "video": [
+    "2",
+    0
+   ],
+   "model": "Proteus",
+   "model.parameters": "Auto",
+   "resolution": "2x source",
+   "interpolation": "off",
+   "encoder": "H265 10-bit",
+   "compression": "Low",
+   "filename_prefix": "video/topaz"
+  }
+ }
+}

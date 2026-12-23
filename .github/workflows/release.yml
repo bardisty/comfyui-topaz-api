@@ -1,8 +1,13 @@
-name: GitHub release
+name: Release
 
-# A push to main that changes the version in pyproject.toml gets a vX.Y.Z tag and a GitHub release. The notes are the
-# version's section of CHANGELOG.md, followed by GitHub's list of the pull requests merged since the previous version's
-# tag. A later push that changes CHANGELOG.md brings the current version's release title and notes up to date.
+# A push to main that changes the version in pyproject.toml releases it. CI runs on this exact commit first, and only
+# when all of it passes does the version go to the Comfy Registry. Then it gets a vX.Y.Z tag and a GitHub release, whose
+# notes are the version's section of CHANGELOG.md, followed by GitHub's list of the pull requests merged since the
+# previous version's tag. A later push that changes CHANGELOG.md brings the current version's title and notes up to date,
+# without checking or publishing anything again.
+#
+# When CI fails, nothing is released. Fix the cause in a pull request, then run this workflow by hand from the Actions
+# tab: the version is still unreleased, so it goes through the same steps.
 on:
   push:
     branches:
@@ -11,38 +16,115 @@ on:
       - "pyproject.toml"
       - "CHANGELOG.md"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to do"
+        type: choice
+        options:
+          - release
+          - dry run (check and build the notes, publish nothing)
+          - release without the ComfyUI tests
+        default: release
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: release
+  plan:
+    name: What is there to release
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # forks inherit this workflow; only release from the original repo
     if: ${{ github.repository_owner == 'bardisty' }}
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      check: ${{ steps.plan.outputs.check }}
+      skip_compat: ${{ steps.plan.outputs.skip_compat }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # for the tags
+          persist-credentials: false
+      - id: plan
+        env:
+          MODE: ${{ inputs.mode }}
+        run: python3 .github/scripts/plan_release.py
+
+  ci:
+    needs: plan
+    if: needs.plan.outputs.check == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      skip_compat: ${{ needs.plan.outputs.skip_compat == 'true' }}
+
+  registry:
+    name: Publish to the Comfy Registry
+    needs: [plan, ci]
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # The Registry shows a version's changelog as plain text in one paragraph, so it gets the short summary at the top
+      # of the version's CHANGELOG.md section, not the whole section. Fails when that summary is missing.
+      - name: Prepare the Registry changelog
+        id: notes
+        run: |
+          python .github/scripts/release_notes.py registry --out "$RUNNER_TEMP/changelog.txt"
+          changelog=$(cat "$RUNNER_TEMP/changelog.txt")
+          test -n "$changelog"
+          printf 'changelog=%s\n' "$changelog" >> "$GITHUB_OUTPUT"
+
+      # Comfy-Org/publish-node-action installs the latest comfy-cli and its dependencies unpinned. Anything installed
+      # here can read the Registry token, so every package is locked by hash instead.
+      - name: Install the locked publishing tools
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r .github/publish/requirements.txt
+
+      - name: Publish the tested commit
+        env:
+          COMFY_NODE_CHANGELOG: ${{ steps.notes.outputs.changelog }}
+          REGISTRY_ACCESS_TOKEN: ${{ secrets.REGISTRY_ACCESS_TOKEN }}
+        run: |
+          comfy --skip-prompt --no-enable-telemetry env
+          comfy node publish --token "$REGISTRY_ACCESS_TOKEN"
+
+  github:
+    name: GitHub release
+    needs: [plan, ci, registry]
+    # skipped: the plan didn't ask for that step
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.ci.result) &&
+      contains(fromJSON('["success", "skipped"]'), needs.registry.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      - name: Read the version
-        id: version
-        run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          persist-credentials: false
 
       - name: Create the release, or bring its notes up to date
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          DRY_RUN: ${{ startsWith(inputs.mode, 'dry run') || github.ref != 'refs/heads/main' }}
         run: |
+          TAG="v$VERSION"
           # the newest version tag below this one starts the list of pull requests
           previous=$(git tag --list 'v*' --sort=-v:refname | grep -vx "$TAG" | head -n 1)
           gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$TAG" -f target_commitish="$GITHUB_SHA" \
@@ -53,9 +135,14 @@ jobs:
             --out "$RUNNER_TEMP/notes.md" --title-out "$RUNNER_TEMP/title.txt"
           title=$(cat "$RUNNER_TEMP/title.txt")
 
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            # A cover image added above the notes by hand isn't in CHANGELOG.md. Keep it.
-            cover=$(gh release view "$TAG" --json body --jq '.body | split("\n")[0] | rtrimstr("\r") | select(startswith("!["))')
+          if [ "$DRY_RUN" = "true" ]; then
+            { echo "# $title"; cat "$RUNNER_TEMP/notes.md"; } >> "$GITHUB_STEP_SUMMARY"
+            echo "Nothing was published. The notes for $title are in this run's summary."
+          elif gh release view "$TAG" > /dev/null 2>&1; then
+            # A cover image added above the notes by hand isn't in CHANGELOG.md. Keep it. Dragging an image into the
+            # notes editor writes an <img> tag, and Markdown covers start with ![.
+            cover=$(gh release view "$TAG" --json body \
+              --jq '.body | split("\n")[0] | rtrimstr("\r") | select(startswith("![") or startswith("<img "))')
             if [ -n "$cover" ]; then
               printf '%s\n\n%s\n' "$cover" "$(cat "$RUNNER_TEMP/notes.md")" > "$RUNNER_TEMP/notes.md.new"
               mv "$RUNNER_TEMP/notes.md.new" "$RUNNER_TEMP/notes.md"

@@ -1,0 +1,25 @@
+{
+  "node_prefix": "TopazAPI",
+  "web_dir": "web",
+  "examples_dir": "example_workflows",
+  "routes": [
+    {"path": "/topaz-api/account/check", "expect": {"status": "missing"}}
+  ],
+  "smoke_prompts": [
+    {"file": "smoke_estimate.json", "expect_text": {"3": "Estimated total: 9 Topaz credits", "5": "9"}, "timeout": 120}
+  ],
+  "refused_prompts": [
+    {"file": "paid_image.json", "expect": "topaz_api_key.txt"},
+    {"file": "paid_video.json", "expect": "topaz_api_key.txt"}
+  ],
+  "frontend": {
+    "extensions": ["TopazAPI.Account", "TopazAPI.History", "TopazAPI.ImageEstimate", "TopazAPI.ModelGuide",
+                   "TopazAPI.Reports", "TopazAPI.VideoEstimate"],
+    "report_widget": {"prefix": "TopazAPI", "widget": "report"},
+    "widgets_on_create": {
+      "TopazAPIImageUpscale": {"credit_estimate": "topaz_credit_estimate", "Help me choose a model": "button"},
+      "TopazAPIVideoUpscale": {"video_estimate": "topaz_video_estimate", "Help me choose a model": "button"}
+    },
+    "run_examples": [{"file": "image-estimate.json", "vary": {"node": 1, "widget": "color"}}]
+  }
+}

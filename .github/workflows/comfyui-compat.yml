@@ -1,0 +1,62 @@
+name: ComfyUI compatibility
+
+# Checks once a day whether a new ComfyUI or frontend release broke this node pack, and keeps an issue open while it is
+# broken. A quick job looks up the current versions, and the full test runs only for versions that haven't passed yet
+# with this code. Run it by hand from the Actions tab to test now or to pin versions. Pull requests run the same tests
+# from ci.yml.
+
+on:
+  schedule:
+    - cron: "29 13 * * *" # every day, 5:29 AM Pacific
+  workflow_dispatch:
+    inputs:
+      comfyui:
+        description: "ComfyUI: latest (newest release), master, or a tag like v0.48.0"
+        default: latest
+      frontend:
+        description: "Frontend: both (pinned and newest), pinned, latest, or a version like 1.61.17"
+        default: both
+      force:
+        description: "Run even if these versions already passed"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comfyui-compat
+  cancel-in-progress: false
+
+jobs:
+  compat:
+    uses: ./.github/workflows/comfyui-compat-tests.yml
+    with:
+      comfyui: ${{ inputs.comfyui || 'latest' }}
+      frontend: ${{ inputs.frontend || 'both' }}
+      force: ${{ inputs.force || false }}
+
+  # one open issue while it fails, closed again once it passes; GitHub emails you about both
+  report:
+    needs: compat
+    if: always() && (needs.compat.result == 'success' || needs.compat.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.compat.result }}
+          SUMMARY: ${{ needs.compat.outputs.summary || 'the version lookup' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="ComfyUI compatibility check is failing"
+          OPEN=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ "$RESULT" = "failure" ]; then
+            BODY=$(printf 'The compatibility check failed for: %s\n\nRun with the details and logs: %s' "$SUMMARY" "$RUN_URL")
+            if [ -n "$OPEN" ]; then gh issue comment "$OPEN" --body "$BODY"; else gh issue create --title "$TITLE" --body "$BODY"; fi
+          elif [ "$RESULT" = "success" ] && [ -n "$OPEN" ]; then
+            gh issue close "$OPEN" --comment "Passing again: $SUMMARY ($RUN_URL)"
+          fi

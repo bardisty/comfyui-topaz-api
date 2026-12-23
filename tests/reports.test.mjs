@@ -238,3 +238,44 @@ for (const modern of [false, true]) {
     }
   });
 }
+
+const result = (node, text, more = {}) =>
+  events.executed({ detail: { prompt_id: "early", workflow_id: "active", node, output: { text: [text] }, ...more } });
+
+test("a report that beats the server's answer to the queue request shows once the job is known", () => {
+  const { 2: node } = running({ 2: "ImageUpscale" });
+  events.promptQueueing({ detail: {} });
+  result("2", "Estimated total: 9");
+  assert.equal(node.widgets.length, 0);
+  events.promptQueued({ detail: {} });
+  assert.equal(node.widgets[0].options.getValue(), "Estimated total: 9");
+});
+
+test("a report that the frontend delivered isn't delivered again", () => {
+  const { 2: node } = running({ 2: "ImageUpscale" });
+  let calls = 0;
+  const { onExecuted } = node;
+  node.onExecuted = function (message) { calls++; onExecuted.call(this, message); };
+  events.promptQueueing({ detail: {} });
+  node.onExecuted({ text: ["Done"] });
+  result("2", "Done");
+  events.promptQueued({ detail: {} });
+  assert.equal(calls, 1);
+  result("2", "Later"); // the job is known by now, so this one is up to the frontend
+  assert.equal(node.widgets[0].options.getValue(), "Done");
+});
+
+test("an early report never shows in another workflow, on another pack's node or after a refused request", () => {
+  const nodes = running({ 2: "ImageUpscale", 5: "ImageUpscale" });
+  nodes[5].comfyClass = "PreviewAny";
+  events.promptQueueing({ detail: {} });
+  result("2", "Other tab", { workflow_id: "other" });
+  result("2", "Unknown tab", { workflow_id: undefined });
+  result("5", "Not ours");
+  events.promptQueued({ detail: {} });
+  events.promptQueueing({ detail: {} }); // refused, so promptQueued never comes
+  result("2", "Stale");
+  events.promptQueueing({ detail: {} });
+  events.promptQueued({ detail: {} });
+  assert.deepEqual([nodes[2].widgets.length, nodes[5].widgets.length], [0, 0]);
+});

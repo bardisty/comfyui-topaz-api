@@ -6,7 +6,8 @@ For each node layout (the classic canvas, and Nodes 2.0 where the frontend has i
   3. adds every pack node to a graph, checks the custom widgets compat.json lists, and hands each node a fake run
      report through onExecuted, the way ComfyUI does after a run, then checks the report shows on the node
   4. opens every example workflow and checks none of the pack's nodes come up missing
-  5. runs the free example through the frontend, and checks the real report shows
+  5. runs the free example through the frontend twice, once with the result arriving before the server's answer to the
+     queue request, and checks the real report shows
 Any uncaught error from one of the pack's scripts fails the run.
 
 usage: python check_frontend.py --url http://127.0.0.1:8188 --pack-dir PATH --config compat.json [--shots DIR]
@@ -202,29 +203,38 @@ class Run:
             time.sleep(1)
         return None
 
-    def queue_current(self, page, mode, label, timeout):
+    def queue_current(self, page, mode, label, timeout, late_answer=False):
         # An estimate takes milliseconds. On a slow machine its result can reach the page before the server's answer to
-        # the queue request, and frontend 1.61 and newer drop the results of a job they don't know yet. Hold them back.
-        self.held = []
+        # the queue request, and frontend 1.61 and newer drop the results of a job they don't know yet. So that every
+        # run has the same order, hold either the results or the answer back.
+        self.held = None if late_answer else []
         res = page.evaluate(
-            """async () => {
+            """async (lateAnswer) => {
               // Queue the way the Run button does, so the frontend ties the job to the open workflow
               // (it ignores results for jobs it can't tie to the open workflow). The api call is
               // wrapped only to read the job id from the server's answer.
               const api = window.comfyAPI.api.api;
               const original = api.queuePrompt;
               let answer = null, thrown = null;
+              const fetchNow = window.fetch;
+              if (lateAnswer) window.fetch = async (...args) => {
+                const response = await fetchNow(...args);
+                if (args[1]?.method === "POST" && String(args[0]?.url ?? args[0]).endsWith("/prompt")) {
+                  await new Promise(r => setTimeout(r, 1000));
+                }
+                return response;
+              };
               api.queuePrompt = async function (...args) {
                 try { answer = await original.apply(this, args); return answer; }
                 catch (e) { thrown = e; throw e; }
               };
               try { await window.app.queuePrompt(0, 1); }
               catch (e) { thrown = thrown || e; }
-              finally { api.queuePrompt = original; }
+              finally { api.queuePrompt = original; window.fetch = fetchNow; }
               if (thrown) return { id: null, errors: String(thrown?.message || thrown) + " " + JSON.stringify(thrown?.response ?? "") };
               return { id: answer?.prompt_id ?? null, errors: answer?.node_errors ?? (answer ? null : "the frontend did not queue the graph") };
-            }""")
-        held, self.held = self.held, None
+            }""", late_answer)
+        held, self.held = self.held or [], None
         for socket, message in held:
             socket.send(message)
         if not res.get("id") or (res.get("errors") and res["errors"] != {}):
@@ -297,17 +307,20 @@ class Run:
         for item in self.fe.get("run_examples", []):
             name = item["file"]
             wf = self.examples_dir / name
-            page.evaluate("async ({d, n}) => { await window.app.loadGraphData(d, true, true, n); }",
-                          {"d": json.loads(wf.read_text(encoding="utf-8")), "n": wf.stem})
-            page.keyboard.press("Escape")
-            # ComfyUI doesn't send a cached node's report again, so change an input that doesn't matter
-            page.evaluate("({node, widget}) => { window.app.rootGraph.getNodeById(node).widgets.find(w => w.name === widget)"
-                          ".value = 1 + Math.floor(Math.random() * 0xfffffe); }", item["vary"])
-            entry = self.queue_current(page, mode, name, 600)
-            if entry:
-                self.check_reports_after_run(page, mode, name, entry)
-                self.shot(page, f"{mode}-{wf.stem}")
-                print(f"[{mode}] {name} ran")
+            for late_answer in (False, True):
+                label = name + (", result first" if late_answer else "")
+                # opened again for each run, so the second one can't pass on the first one's report
+                page.evaluate("async ({d, n}) => { await window.app.loadGraphData(d, true, true, n); }",
+                              {"d": json.loads(wf.read_text(encoding="utf-8")), "n": wf.stem})
+                page.keyboard.press("Escape")
+                # ComfyUI doesn't send a cached node's report again, so change an input that doesn't matter
+                page.evaluate("({node, widget}) => { window.app.rootGraph.getNodeById(node).widgets.find(w => w.name === widget)"
+                              ".value = 1 + Math.floor(Math.random() * 0xfffffe); }", item["vary"])
+                entry = self.queue_current(page, mode, label, 600, late_answer)
+                if entry:
+                    self.check_reports_after_run(page, mode, label, entry)
+                    self.shot(page, f"{mode}-{wf.stem}{'-result-first' if late_answer else ''}")
+                    print(f"[{mode}] {label} ran")
 
     def main(self):
         with urllib.request.urlopen(self.url + "/object_info", timeout=60) as r:

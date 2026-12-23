@@ -164,6 +164,17 @@ function showStopped({ detail }) {
   }
 }
 
+// Frontend 1.61 and newer drop the results of a job until the server has answered its queue request. An estimate takes
+// milliseconds, so on a slow machine its result can come first. Keep those, and show them once the job is known.
+let early = null;
+
+function showEarly({ workflow_id, node: node_id, output }) {
+  const node = workflow_id && jobNode({ workflow_id, node_id });
+  const text = output?.text;
+  if (!node || !Array.isArray(text) || !text.length) return;
+  if (boxes.get(node)?.message !== text.join("\n")) node.onExecuted?.(output);
+}
+
 app.registerExtension({
   name: "TopazAPI.Reports",
   setup() {
@@ -177,7 +188,16 @@ app.registerExtension({
     });
     api.addEventListener("execution_error", showStopped);
     api.addEventListener("execution_interrupted", showStopped);
-    api.addEventListener("executed", ({ detail }) => running.delete(detail.prompt_id + ":" + detail.node));
+    api.addEventListener("promptQueueing", () => { early = []; });
+    api.addEventListener("executed", ({ detail }) => {
+      running.delete(detail.prompt_id + ":" + detail.node);
+      early?.push(detail);
+    });
+    api.addEventListener("promptQueued", () => {
+      const results = early ?? [];
+      early = null;
+      results.forEach(showEarly);
+    });
     api.addEventListener("execution_success", ({ detail }) => {
       for (const [key, job] of running) if (job.prompt_id === detail.prompt_id) running.delete(key);
     });
